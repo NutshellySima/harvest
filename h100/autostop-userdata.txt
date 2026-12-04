@@ -1,0 +1,16 @@
+#!/bin/bash
+cat >/usr/local/sbin/h100-autostop <<'S'
+#!/bin/bash
+# stop the machine when no process has been on any GPU for IDLE minutes (after GRACE minutes of uptime), or after MAX minutes of uptime
+MAX=${MAX:-360}; IDLE=${IDLE:-15}; GRACE=${GRACE:-30}; UP=${UP:-/proc/uptime}; idle=0
+while :; do
+  m=$(( $(cut -d. -f1 "$UP") / 60 ))
+  if [ -n "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | grep -E '^[0-9]')" ]; then idle=0; else idle=$((idle + 1)); fi
+  if [ "$m" -ge "$MAX" ] || { [ "$m" -ge "$GRACE" ] && [ "$idle" -ge "$IDLE" ]; }; then
+    echo "autostop: up $m min, GPUs idle $idle min"; sync; shutdown -h now; fi
+  sleep 60
+done
+S
+chmod +x /usr/local/sbin/h100-autostop
+printf '[Unit]\nDescription=stop this machine when idle or too old\n[Service]\nExecStart=/usr/local/sbin/h100-autostop\nRestart=on-failure\n[Install]\nWantedBy=multi-user.target\n' >/etc/systemd/system/h100-autostop.service
+systemctl daemon-reload; systemctl enable --now --no-block h100-autostop.service

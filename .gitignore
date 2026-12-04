@@ -1,0 +1,30 @@
+# environments and caches
+.venv/
+trt-cache/
+third_party/
+__pycache__/
+*.pyc
+*.so
+.DS_Store
+
+# measurements: they record the machine's host name and, if a card was shared, other users' names
+results/
+logs/
+*.jsonl
+*.jsonl.gz
+*.tgz
+*.tar.gz
+
+# credentials
+*.pem
+*.key
+.env
+.aws/
+.ssh/
+
+# model files
+*.safetensors
+*.onnx
+*.plan
+*.pt
+*.bin
