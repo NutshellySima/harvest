@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-time setup on a Linux x86-64 machine with an H100 (EC2 Deep Learning Base AMI, or any machine you already have). No weights are
+# One-time setup on a Linux x86-64 machine with an H100. No weights are
 # downloaded: the drafters and hosts run with random weights and the real shapes. Everything goes into ./.venv.
 #   driver >= 580: CUDA 13.0 builds, the versions used on our A100 machines.   driver 525-579: the same torch / TensorRT versions, CUDA 12 builds.
 # STATUS: neither branch has been run on an H100 yet; the CUDA 12 branch has only been checked for "all packages exist".

@@ -12,7 +12,7 @@ This repository holds the servers, the load generators and the scripts for one s
 
 **Status.** The code was developed and used on A100 80GB cards (driver 580, CUDA 13.0). `h100/first.sh` was run end to end only with stand-ins
 for the GPU tools and the two servers, and for `h100/setup.sh` only the availability of the packages was checked. Nothing here has run on an H100 yet.
-That is why `check` comes first below.
+That is why `check` comes first.
 
 ## Requirements
 
@@ -27,52 +27,69 @@ That is why `check` comes first below.
 git clone https://github.com/NutshellySima/harvest.git && cd harvest
 export GPU=0                        # a card nobody else uses
 bash h100/setup.sh                  # once: ./.venv with PyTorch and TensorRT (several GB), and the small C library in shim/
-bash h100/first.sh check            # ~5 min; must end with "CHECK OK"
-bash h100/first.sh drafter          # ~10 min; drafters alone: time of one round and of its longest uninterruptible piece
-bash h100/first.sh host             # ~15 min; hosts alone at 1x and 2x the A100 request rates
-bash h100/first.sh share resnet50   # ~45 min each; DSpark next to one host, three ways of sharing
-bash h100/first.sh share dlrm
-bash h100/first.sh share bert
-bash h100/first.sh table            # everything so far as tables (works at any time)
+tmux new -d -s harvest "GPU=$GPU bash h100/first.sh all 2>&1 | tee all.log"      # about 4.5 hours
 ```
 
-The durations are estimates. Use `tmux` for the long steps, one step at a time per GPU.
+`all` runs these steps for the DSpark drafter, most valuable first, and ends with the tables and `h100-results.tgz`:
 
-- **Do not skip `check`.** The drafter yields by reading a flag that a library preloaded into the host raises when it sees the host's CUDA calls.
-  With another CUDA or TensorRT version it may see nothing, and the drafter would silently never yield. `check` measures this. If it fails, do not run `share`.
-- **Look at the GPU utilization after `host`.** On the A100 the 1x rates (1000, 700 and 30 requests/s) kept the card about 30 %, 10 % and 8 % busy.
-  `share` uses 2x. If 2x is far from those shares on your card, set `RATEX=<n>` for `share`.
-- **The deadlines are parameters.** The defaults are 64 requests per batch with 27 ms and 128 with 48 ms, 1 to 4 batches per deadline.
-  Use the verification time of your own target: `SETS="64 20 4;128 35 4" bash h100/first.sh share resnet50`.
+| step (`bash h100/first.sh <step>`) | time | what it measures |
+|---|---|---|
+| `check` | 5 min | is the whole pipeline alive, does the host's flag work? `all` stops here if not |
+| `drafter` | 10 min | one round and its longest uninterruptible piece, drafter alone, 64 and 128 requests, 1K and 2K context (DSpark, and EAGLE-3 for comparison) |
+| `host` | 15 min | hosts alone at 1x and 2x the A100 request rates |
+| `share resnet50` | 50 min | DSpark next to ResNet-50: 64 requests / 27 ms and 128 / 48 ms, three ways of sharing |
+| `alone` | 20 min | the same drafter load with no host: the capacity of a dedicated card |
+| `a100` | 25 min | next to ResNet-50 with the settings of our A100 runs (1x rate, 2K context, 64 requests / 50 ms), for a direct comparison |
+| `share dlrm`, `share bert` | 50 min each | as above, other hosts |
+| `table`, `pack` | seconds | all results so far as tables; the archive to send back. Both work at any time |
+
+The durations are estimates. After an interruption start `all` again: finished steps are skipped, the interrupted one is repeated.
+EAGLE-3 next to a host is optional and not part of `all`: `share <host> eagle3`, `alone eagle3`, `a100 eagle3`.
+
+### If you are an AI agent running this for somebody
+
+1. Check that the card is free (`nvidia-smi`) and stays yours for about 5 hours. If other people use the machine, ask your user first.
+2. Run `setup.sh`, then `all` in `tmux` as above. Look at `all.log` now and then. Run nothing else on the card or on the CPU cores it printed (`CPUS=`).
+3. **If `check` fails, do not work around it.** The drafter yields by reading a flag that a library preloaded into the host raises when it sees the host's CUDA calls.
+   With another CUDA or TensorRT version it may see nothing; then the drafter silently never yields and every later number is wrong. Send back the output and `results/h1-check/`.
+4. You may fix environment problems (a missing package, a path); write down every change. **Do not change** the drafter, the flag, the library in `shim/`, the load generators,
+   or how a time is measured: mistakes there fail silently. After about an hour on one problem, report the exact error and go on with a step that does not depend on it.
+   A server that crashes at start is reported only after 15 minutes of waiting. If a step seems stuck, read the newest `results/*/*/host.server.log` and `guest.server.log`.
+5. Do not delete, rename or edit results. Report failed and bad results exactly like good ones.
+6. When it is done, look at two things and repeat if needed, with a new `TAG` so that nothing is overwritten:
+   - "batches that fit" shows a `+`: the largest number that was tried still fits. Repeat that step with a larger last number, for example
+     `TAG=h2 SETS="128 48 10" bash h100/first.sh share resnet50`.
+   - The GPU utilization under "hosts alone". On the A100 the 1x rates (1000, 700 and 30 requests/s) kept the card about 30 %, 10 % and 8 % busy, and `share` uses 2x.
+     If 2x is far from those shares on this card, say so; `RATEX=<n>` changes it for `share`.
+7. With time left, repeat `share resnet50` with other arrival sequences: `SEED=1 bash h100/first.sh share resnet50`, then `SEED=2`.
+8. Send back: the GPU name and count, the driver version, `nproc`; the output of `bash h100/first.sh table`; `h100-results.tgz` (run `pack` again after a repeat; with another `TAG`,
+   `TAG=h2 bash h100/first.sh pack` writes the same file name, so rename the first archive); what you changed, what failed, what you did not run, and what else ran on the machine.
+   The archive contains the machine's host name and, if somebody else was on the card, their user name: hand it to your user, do not upload it anywhere.
+9. Leave the machine clean: no process of yours in `nvidia-smi`, no MPS daemon of yours running.
+
+### Settings
+
+The deadlines are parameters. Use the verification time of your own target if you know it: `SETS="64 20 5;128 35 6" bash h100/first.sh share resnet50`.
 
 | variable | default | meaning |
 |---|---|---|
 | `GPU` | 0 | card index |
-| `TAG` | `h1` | prefix of the result directories. Repeating a step with the same `TAG` overwrites its results (`check` refuses instead), so use a new one |
+| `TAG` | `h1` | prefix of the result directories. Repeating a step with the same `TAG` and settings overwrites its results (`check` refuses instead) |
 | `SEED` | unset | `share` only: another arrival sequence of the host, separate result directory |
 | `DUR` | 60 | measured seconds per point |
 | `RATEX` | 2 | multiplier of the host's request rate in `share` |
-| `SETS` | `64 27 4;128 48 4` | `<requests per batch> <deadline ms> <most batches per deadline>` |
+| `CTX` | 1024 | tokens of context per draft request in `share` and `alone` |
+| `SETS` | `64 27 5;128 48 6` | `<requests per batch> <deadline ms> <most batches per deadline>` (EAGLE-3: `64 27 6;128 48 8`) |
 | `CPUS` | chosen by `h100/pick_cpus.py` | `<6 cores>,<their 6 hyperthread siblings>` |
+
+Do not export `CTX`, `RATEX`, `SETS`, `DUR` or `SEED` while running `all`: they would apply to every step.
 
 ### What `table` prints
 
 - `host ratio`: the host's p99 next to the drafter divided by its p99 alone in the same run.
-- `on time`: draft tokens that were back before the deadline, as a share of all 7 per request. A late round counts as zero.
+- `on time`: draft tokens that were back before the deadline, as a share of a full round (7 tokens per request for DSpark, 6 for EAGLE-3). A late round counts as zero.
 - `batches that fit`: the most batches per deadline with at least 97 % on time and a host ratio of at most 1.10 / 1.20.
 - `notes`: anything that makes a row doubtful, such as another user on the card or a load generator that fell behind.
-
-### Getting an H100 on AWS
-
-`h100/find_capacity.sh` is for AWS CloudShell. It tries every zone of a region until it gets one `p5.4xlarge` (1 H100), opens SSH to one address only, and
-installs a service that stops the machine when its GPUs have been idle for 15 minutes, or after 6 hours at the latest. **It starts a machine that costs money**; read its header first.
-
-```bash
-KEY=<your key pair name> MYIP=<your public IP> bash find_capacity.sh
-```
-
-When you start the machine in the AWS console instead, paste `h100/autostop-userdata.txt` into "User data" to get the same self-stop.
-A stopped machine keeps its disk, and the disk keeps costing a little until you terminate the instance. Copy `results/` off first.
 
 ## How the sharing works
 
@@ -98,7 +115,7 @@ Comments in the code number the stages: level 0 is direct sharing, level 1 yield
 
 | file | what it is |
 |---|---|
-| `h100/` | the entry points above: `setup.sh`, `first.sh`, `summary.py` (tables), `pick_cpus.py`, and the two AWS files |
+| `h100/` | the entry points above: `setup.sh`, `first.sh`, `summary.py` (tables), `pick_cpus.py` |
 | `run_colocate.sh` | one host and one drafter on one GPU, a list of sharing modes; writes `results/<RUN>/<mode>/<load>/`. Its header explains every option |
 | `mech/gate/mode.sh` | the yielding modes and all their options. Only those in the table above are part of this round; the rest are experiments, off by default |
 | `hostsvc.py`, `hosttrt.py`, `hostload.py` | the host server (ResNet-50, DLRM, BERT-large), its TensorRT engines, its Poisson load generator |
@@ -114,7 +131,7 @@ To run a single point by hand, for example EAGLE-3 next to ResNet-50:
 source env.sh; export KIT_HOST_STAMP=1 CPUS=$("$VENV/bin/python" h100/pick_cpus.py 0)
 GPU=0 HOST=resnet50 HOST_ARGS="--opt trt --max-batch 32 --batch-delay-ms 1 --delay-from arrival" HOST_LOAD=rate:2000 \
   GUEST=eagle3 GUEST_SRV=draftsrv2.py GUEST_BATCH=128 GUEST_MAXB=128 DEADLINE=50 GUEST_ARGS="--ctx 1024 --degrade adaptive --margin 1.3" \
-  GUEST_LOADS="open:128:50 open:256:50" RUN=eagle3-try bash run_colocate.sh solo-host mps "x:gate@maxb=128+arows=16+voc=2+sync=tick+shim=drive"
+  GUEST_LOADS="open:128:50 open:256:50" RUN=eagle3-try bash run_colocate.sh solo-host mps "x:gate@maxb=128+arows=16+voc=2+sync=tick+plan=1+shim=drive"
 ```
 
 ## Tests without a GPU
