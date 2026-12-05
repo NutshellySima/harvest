@@ -14,16 +14,16 @@
 #   bash h100/first.sh ablate <host>    DSpark next to the host, 64 / 14 ms: the full setting and five variants that change one design choice each (~40 min)
 #   bash h100/first.sh spare <host>     as ablate, but while the host is busy the drafter goes on using the compute units left over: host on 2/3 or 4/5 of the card (~20 min)
 #   bash h100/first.sh window           the full setting next to resnet50 and bert with other batching windows of the host (~40 min)
-#   bash h100/first.sh load             the full setting next to hosts at other request rates, for the capacity curve and model (~55 min)
+#   bash h100/first.sh load             the full setting next to hosts at other request rates (1x = the rates of prior work), for the capacity curve and model (~60 min)
 #   bash h100/first.sh a100 [dspark|eagle3]           next to resnet50 with the settings of our A100 runs: 1x rate, 2K context, 50 ms (~25 min; not part of "all")
 #   bash h100/first.sh table            all results so far as tables
 #   bash h100/first.sh pack             h100-results.tgz to send back (summaries, logs, and the request logs of the hosts alone)
-# TAG=<name> result prefix (h1), DUR=<s> measured seconds (60), RATEX=<n> request-rate multiplier in "main" / "share" (1 = the rates of prior work), GPU (0), SEED,
+# TAG=<name> result prefix (h1), DUR=<s> measured seconds (60), RATEX=<n> request-rate multiplier in "main" / "share" (2 = twice the rates of prior work, the default; 1 = their rates), GPU (0), SEED,
 # CTX=<n> tokens of context in "share" and "alone" (1024), CPUS="<6 cores>,<their 6 hyperthread siblings>" (default: chosen by
 # h100/pick_cpus.py), SETS="<requests> <deadline ms> <max batches>;..." for "share" and "alone".
 set -uo pipefail
 cd "$(dirname "$0")/.."; export USER=${USER:-$(id -un)}; source env.sh
-export GPU=${GPU:-0} DURATION=${DUR:-60}; TAG=${TAG:-h1}; RATEX=${RATEX:-1} CTX=${CTX:-1024}
+export GPU=${GPU:-0} DURATION=${DUR:-60}; TAG=${TAG:-h1}; RATEX=${RATEX:-2} CTX=${CTX:-1024}
 export KIT_HOST_STAMP=1 KIT_TRT_CACHE=${KIT_TRT_CACHE:-$KIT_DIR/trt-cache} ${SEED:+HOST_LOAD_ARGS="--seed $SEED"}
 ready() {   # refuse a GPU that is in use by anybody, including other jobs of the same user
   local p m i; for i in 1 2 3 4; do      # our own previous phase may need a few seconds to leave the GPU
@@ -104,7 +104,7 @@ print('SPARE', *m)" 2>"results/$TAG-spare-check.log" | sed -n 's/^SPARE //p')}
   export SPARE; WAYS=spare SETS=${SETS:-64 14 5} exec bash h100/first.sh share "${2:?host}" dspark ;;
 window) rc=0; for x in "resnet50 0" "resnet50 0.5" "resnet50 2" "bert 0" "bert 2"; do read -r h w <<<"$x"
     WAYS=full WIN=$w SETS=${SETS:-64 14 5} bash h100/first.sh share "$h" || rc=1; done; exit $rc ;;
-load) rc=0; IFS=';' read -ra lx <<<"${LOADS:-resnet50 2;resnet50 4;resnet50 6;dlrm 4;dlrm 8;bert 2;bert 4;bert 8}"      # "<host> <multiple of the base rate>;..."
+load) rc=0; IFS=';' read -ra lx <<<"${LOADS:-resnet50 1;resnet50 4;resnet50 6;dlrm 1;dlrm 4;dlrm 8;bert 1;bert 4;bert 8}"      # "<host> <multiple of the base rate>;..."
   for x in "${lx[@]}"; do read -r h r <<<"$x"
     WAYS=full RATEX=$r SETS=${SETS:-64 14 5} bash h100/first.sh share "$h" || rc=1; done; exit $rc ;;
 alone)

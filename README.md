@@ -47,7 +47,7 @@ tmux new -d -s harvest1 "GPU=1 bash h100/first.sh all 2/2 2>&1 | tee all-1.log"
 | `main resnet50` | 1 | 17 min | DSpark next to ResNet-50 in the full setting: 64 requests / 14 ms and 128 / 22 ms |
 | `alone` | 1 | 30 min | the same drafter load with no host: the capacity of a dedicated card |
 | `main dlrm`, `main bert` | 2 | 25 min each | as `main resnet50`, other hosts |
-| `load` | 2 | 55 min | the full setting next to busier hosts: ResNet-50 at 2x, 4x and 6x the base rate, DLRM at 4x and 8x, BERT at 2x, 4x and 8x |
+| `load` | 2 | 60 min | the full setting next to hosts at other rates: ResNet-50 at 1x, 4x and 6x the base rate, DLRM at 1x, 4x and 8x, BERT at 1x, 4x and 8x (1x = the rates of prior work; `main` is 2x) |
 | `table`, `pack` | | seconds | all results so far as tables; the archive to send back. Both work at any time |
 
 Comparisons and ablations are **not part of `all`**. Run them only when you are asked to:
@@ -79,7 +79,7 @@ Optional, not part of `all`: EAGLE-3 next to a host (`share <host> eagle3`, `alo
    - "batches that fit" shows a `+`: the largest number that was tried still fits. Repeat that step with a larger last number, for example
      `TAG=h2 SETS="64 14 8" bash h100/first.sh main resnet50`.
    - A high host rate in `load` may be more than the host can serve at all: then its p99 alone is already huge. That is a valid result, say so and leave the row in.
-   - The GPU utilization under "hosts alone". `main` uses the rates of prior work unchanged (1000, 700 and 30 requests/s), so that the numbers can be compared with it. Report the utilization they give on this card; do not change `RATEX` to match the A100.
+   - The GPU utilization under "hosts alone". `main` uses twice the rates of prior work (2000, 1400 and 60 requests/s); `load` includes the rates of prior work themselves (1x). Report the utilization they give on this card; do not change `RATEX`.
 7. Repeat `main` for the three hosts with other arrival sequences: `SEED=1 bash h100/first.sh main resnet50`, then `SEED=2`.
 8. Send back: the GPU name and count, the driver version, `nproc`; the output of `bash h100/first.sh table`; `h100-results.tgz` (run `pack` again after a repeat or when both cards are done; with another `TAG`,
    `TAG=h2 bash h100/first.sh pack` writes the same file name, so rename the first archive); what you changed, what failed, what you did not run, and what else ran on the machine.
@@ -96,7 +96,7 @@ The deadlines are parameters. A batch of 64 is one half of 128 running requests:
 | `TAG` | `h1` | prefix of the result directories. Repeating a step with the same `TAG` and settings overwrites its results (`check` refuses instead) |
 | `SEED` | unset | `main` and `share`: another arrival sequence of the host, separate result directory |
 | `DUR` | 60 | measured seconds per point |
-| `RATEX` | 1 | multiplier of the host's request rate in `main` and `share`. 1 = ResNet-50 1000, BERT-large 30 requests/s, the rates of LithOS (SOSP '25), and DLRM 700 |
+| `RATEX` | 2 | multiplier of the host's request rate in `main` and `share`. 1 = ResNet-50 1000, BERT-large 30 requests/s, the rates of LithOS (SOSP '25), and DLRM 700; 2 = 2000, 60 and 1400 |
 | `LOADS` | see `first.sh` | `load` only: `"<host> <multiple of the base rate>;..."` |
 | `CTX` | 1024 | tokens of context per draft request in `main`, `share` and `alone` |
 | `SETS` | `64 14 5;128 22 5` | `<requests per batch> <deadline ms> <most batches per deadline>` (EAGLE-3: `64 14 5;128 22 7`) |

@@ -8,7 +8,7 @@ what does it do to the load of the GPU, and how much energy does it save?
 
 **No comparisons and no ablations for now.** Use the full setting only. Do not run `share`, `caps`, `ablate`, `spare` or `window`; `all` does not contain them.
 
-**Loads comparable with prior work.** The main results use the request rates of LithOS (SOSP '25) unchanged: ResNet-50 1000 and BERT-large 30 requests/s, TensorRT with dynamic batching and Poisson arrivals, plus DLRM at 700/s (`RATEX=1`, the default).
+**Loads comparable with prior work.** The main results use twice the request rates of LithOS (SOSP '25): ResNet-50 2000 and BERT-large 60 requests/s, TensorRT with dynamic batching and Poisson arrivals, plus DLRM at 1400/s (`RATEX=2`, the default). The rates of LithOS themselves (1000, 30 and 700/s) are the lowest level of `load`.
 For the load curve, report the host's load as the share of time it keeps the GPU busy alone, as Tally (ASPLOS '25) does, and choose the `LOADS` of `load` so that the hosts cover about 10, 25, 50 and 80 % (LithOS runs its second experiment at about 80 %).
 Report for every host and rate: requests/s, its p99 alone, the busy share, and SM activity.
 
