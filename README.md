@@ -27,7 +27,7 @@ That is why `check` comes first.
 git clone https://github.com/NutshellySima/harvest.git && cd harvest
 export GPU=0                        # a card nobody else uses
 bash h100/setup.sh                  # once: ./.venv with PyTorch and TensorRT (several GB), and the small C library in shim/
-tmux new -d -s harvest "GPU=$GPU bash h100/first.sh all 2>&1 | tee all.log"      # about 4.5 hours
+tmux new -d -s harvest "GPU=$GPU bash h100/first.sh all 2>&1 | tee all.log"      # about 5.5 hours
 ```
 
 `all` runs these steps for the DSpark drafter, most valuable first, and ends with the tables and `h100-results.tgz`:
@@ -37,18 +37,18 @@ tmux new -d -s harvest "GPU=$GPU bash h100/first.sh all 2>&1 | tee all.log"     
 | `check` | 5 min | is the whole pipeline alive, does the host's flag work? `all` stops here if not |
 | `drafter` | 10 min | one round and its longest uninterruptible piece, drafter alone, 64 and 128 requests, 1K and 2K context (DSpark, and EAGLE-3 for comparison) |
 | `host` | 15 min | hosts alone at 1x and 2x the A100 request rates |
-| `share resnet50` | 50 min | DSpark next to ResNet-50: 64 requests / 27 ms and 128 / 48 ms, three ways of sharing |
-| `alone` | 20 min | the same drafter load with no host: the capacity of a dedicated card |
-| `a100` | 25 min | next to ResNet-50 with the settings of our A100 runs (1x rate, 2K context, 64 requests / 50 ms), for a direct comparison |
-| `share dlrm`, `share bert` | 50 min each | as above, other hosts |
+| `share resnet50` | 70 min | DSpark next to ResNet-50: 64 requests / 22 ms, 64 / 27 ms and 128 / 41 ms, three ways of sharing |
+| `alone` | 30 min | the same drafter load with no host: the capacity of a dedicated card |
+| `caps` | 25 min | next to ResNet-50, 64 requests / 22 ms, under MPS with the drafter capped at 25, 50 and 75 % of the compute units |
+| `share dlrm`, `share bert` | 70 min each | as above, other hosts |
 | `table`, `pack` | seconds | all results so far as tables; the archive to send back. Both work at any time |
 
 The durations are estimates. After an interruption start `all` again: finished steps are skipped, the interrupted one is repeated.
-EAGLE-3 next to a host is optional and not part of `all`: `share <host> eagle3`, `alone eagle3`, `a100 eagle3`.
+Optional, not part of `all`: EAGLE-3 next to a host (`share <host> eagle3`, `alone eagle3`), and `a100`, ResNet-50 with the settings of our A100 runs (1x rate, 2K context, 64 requests / 50 ms).
 
 ### If you are an AI agent running this for somebody
 
-1. Check that the card is free (`nvidia-smi`) and stays yours for about 5 hours. If other people use the machine, ask your user first.
+1. Check that the card is free (`nvidia-smi`) and stays yours for about 6 hours. If other people use the machine, ask your user first.
 2. Run `setup.sh`, then `all` in `tmux` as above. Look at `all.log` now and then. Run nothing else on the card or on the CPU cores it printed (`CPUS=`).
 3. **If `check` fails, do not work around it.** The drafter yields by reading a flag that a library preloaded into the host raises when it sees the host's CUDA calls.
    With another CUDA or TensorRT version it may see nothing; then the drafter silently never yields and every later number is wrong. Send back the output and `results/h1-check/`.
@@ -58,7 +58,7 @@ EAGLE-3 next to a host is optional and not part of `all`: `share <host> eagle3`,
 5. Do not delete, rename or edit results. Report failed and bad results exactly like good ones.
 6. When it is done, look at two things and repeat if needed, with a new `TAG` so that nothing is overwritten:
    - "batches that fit" shows a `+`: the largest number that was tried still fits. Repeat that step with a larger last number, for example
-     `TAG=h2 SETS="128 48 10" bash h100/first.sh share resnet50`.
+     `TAG=h2 SETS="64 22 8" bash h100/first.sh share resnet50`.
    - The GPU utilization under "hosts alone". On the A100 the 1x rates (1000, 700 and 30 requests/s) kept the card about 30 %, 10 % and 8 % busy, and `share` uses 2x.
      If 2x is far from those shares on this card, say so; `RATEX=<n>` changes it for `share`.
 7. With time left, repeat `share resnet50` with other arrival sequences: `SEED=1 bash h100/first.sh share resnet50`, then `SEED=2`.
@@ -69,7 +69,7 @@ EAGLE-3 next to a host is optional and not part of `all`: `share <host> eagle3`,
 
 ### Settings
 
-The deadlines are parameters. Use the verification time of your own target if you know it: `SETS="64 20 5;128 35 6" bash h100/first.sh share resnet50`.
+The deadlines are parameters. A batch of 64 is one half of 128 running requests: the target verifies one half while the drafter works on the other. Use the verification time of your own target if you know it: `SETS="64 18 5" bash h100/first.sh share resnet50`.
 
 | variable | default | meaning |
 |---|---|---|
@@ -79,7 +79,7 @@ The deadlines are parameters. Use the verification time of your own target if yo
 | `DUR` | 60 | measured seconds per point |
 | `RATEX` | 2 | multiplier of the host's request rate in `share` |
 | `CTX` | 1024 | tokens of context per draft request in `share` and `alone` |
-| `SETS` | `64 27 5;128 48 6` | `<requests per batch> <deadline ms> <most batches per deadline>` (EAGLE-3: `64 27 6;128 48 8`) |
+| `SETS` | `64 22 5;64 27 5;128 41 5` | `<requests per batch> <deadline ms> <most batches per deadline>` (EAGLE-3: `64 22 5;64 27 6;128 41 7`) |
 | `CPUS` | chosen by `h100/pick_cpus.py` | `<6 cores>,<their 6 hyperthread siblings>` |
 
 Do not export `CTX`, `RATEX`, `SETS`, `DUR` or `SEED` while running `all`: they would apply to every step.
@@ -97,7 +97,7 @@ Host and drafter are two processes on one GPU under NVIDIA MPS. The three ways `
 
 | `run_colocate.sh` mode | what the drafter does |
 |---|---|
-| `mps` (direct sharing) | runs whenever it has work |
+| `mps` (direct sharing) | runs whenever it has work; `mps-pct<N>` (step `caps`) does the same on at most N % of the compute units |
 | `x:gate@...+coarse=1` (yield, not cut) | waits while the host has work; a round is submitted as one uninterruptible piece |
 | `x:gate@...+arows=16+mlp=4+voc=16+sync=tick+gq=1+shim=drive` (full setting) | also cuts the round into short pieces and looks at the flag before each one |
 

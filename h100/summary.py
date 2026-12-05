@@ -28,6 +28,8 @@ def segs(run):
 
 
 def label(mode):
+    if mode.startswith("mps-pct"):
+        return f"direct sharing, drafter capped at {mode[7:]}% of the SMs"
     return {"solo-host": "host alone", "mps": "direct sharing"}.get(mode) or \
         ("yield, not cut" if "coarse=1" in mode else "full setting" if "shim=drive" in mode else mode)
 
