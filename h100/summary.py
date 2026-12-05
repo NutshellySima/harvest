@@ -45,6 +45,8 @@ def variant(mode):
     if o in BASE:
         return "full setting"
     base = BASE[0] if "mlp" in o else BASE[1]
+    if "hsm" in o:
+        return f"full setting + compute units beyond the host's first {o['hsm']}"
     diff = [f"{k}={o.get(k, '')}" for k in sorted(set(o) | set(base)) if o.get(k) != base.get(k)]
     words = [WHAT[d] for d in diff if d in WHAT]
     return "full setting, but " + (", ".join(words) if words else " ".join(diff))

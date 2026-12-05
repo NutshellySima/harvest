@@ -2203,7 +2203,8 @@ def build(args, dev):
                 for _ in range(n):
                     t = time.perf_counter(); gs[key].replay(); m.out[:1, 0].cpu(); ts.append(time.perf_counter() - t)
                 return sorted(ts)[n // 2]
-            kk = (min(buckets, key=lambda b: abs(b - 32)), 0)
+            Bk = min(buckets, key=lambda b: abs(b - 32))
+            kk = (Bk, 0) if m.stepwise else (Bk, m.widths[0])          # block drafters: graphs are keyed by width
             base = tt(graphs, kk)
             args.fb_ratios = [tt(gs, kk) / base for gs in fb]
             args.fb_sms = got_all

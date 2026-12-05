@@ -27,10 +27,10 @@ That is why `check` comes first.
 git clone https://github.com/NutshellySima/harvest.git && cd harvest
 export GPU=0                        # a card nobody else uses
 bash h100/setup.sh                  # once: ./.venv with PyTorch and TensorRT (several GB), and the small C library in shim/
-tmux new -d -s harvest "GPU=$GPU bash h100/first.sh all 2>&1 | tee all.log"      # about 7.5 hours on one card
+tmux new -d -s harvest "GPU=$GPU bash h100/first.sh all 2>&1 | tee all.log"      # about 8.5 hours on one card
 ```
 
-With **two free cards** start the two halves side by side instead, from the same directory (about 4 hours). The second one waits by itself until the check on the first card has passed:
+With **two free cards** start the two halves side by side instead, from the same directory (about 4.5 hours). The second one waits by itself until the check on the first card has passed:
 
 ```bash
 tmux new -d -s harvest0 "GPU=0 bash h100/first.sh all 1/2 2>&1 | tee all-0.log"
@@ -48,9 +48,11 @@ tmux new -d -s harvest1 "GPU=1 bash h100/first.sh all 2/2 2>&1 | tee all-1.log"
 | `caps` | 1 | 25 min | next to ResNet-50, 64 requests / 22 ms, under MPS with the drafter capped at 25, 50 and 75 % of the compute units |
 | `alone` | 1 | 30 min | the same drafter load with no host: the capacity of a dedicated card |
 | `ablate resnet50` | 1 | 40 min | 64 / 22 ms: the full setting and five variants that change one choice each (coarser and finer pieces, pieces waited for instead of timed, planning that counts the time spent yielding, the flag raised by the host's own code) |
+| `spare resnet50` | 1 | 20 min | the full setting, but while the host is busy the drafter continues on the compute units the host does not get (host on 2/3 or 4/5 of the card). Skipped by itself when the driver is older than 580 |
 | `window` | 1 | 40 min | the full setting with other batching windows of the host: ResNet-50 with 0, 0.5 and 2 ms, BERT with 0 and 2 ms (everything else uses 1 ms) |
 | `share dlrm`, `share bert` | 2 | 70 min each | as `share resnet50`, other hosts |
 | `ablate bert` | 2 | 40 min | as `ablate resnet50` |
+| `spare dlrm`, `spare bert` | 2 | 20 min each | as `spare resnet50` |
 | `load` | 2 | 55 min | the full setting next to ResNet-50 at 1x, 4x and 6x the A100 rate, DLRM and BERT at 4x and 8x |
 | `table`, `pack` | | seconds | all results so far as tables; the archive to send back. Both work at any time |
 
@@ -59,7 +61,7 @@ Optional, not part of `all`: EAGLE-3 next to a host (`share <host> eagle3`, `alo
 
 ### If you are an AI agent running this for somebody
 
-1. Check that the card is free (`nvidia-smi`) and stays yours for about 8 hours (two cards: about 4.5 hours). Two cards must not be shared with anybody either, and they need 12 idle physical cores together. If other people use the machine, ask your user first.
+1. Check that the card is free (`nvidia-smi`) and stays yours for about 9 hours (two cards: about 5 hours). Two cards must not be shared with anybody either, and they need 12 idle physical cores together. If other people use the machine, ask your user first.
 2. Run `setup.sh`, then `all` in `tmux` as above. Look at the logs now and then. Report the output of `check` and `drafter` to your user as soon as they are done. Run nothing else on the card or on the CPU cores it printed (`CPUS=`).
 3. **If `check` fails, do not work around it.** The drafter yields by reading a flag that a library preloaded into the host raises when it sees the host's CUDA calls.
    With another CUDA or TensorRT version it may see nothing; then the drafter silently never yields and every later number is wrong. Send back the output and `results/h1-check/`.
@@ -129,7 +131,7 @@ Comments in the code number the stages: level 0 is direct sharing, level 1 yield
 |---|---|
 | `h100/` | the entry points above: `setup.sh`, `first.sh`, `summary.py` (tables), `pick_cpus.py` |
 | `run_colocate.sh` | one host and one drafter on one GPU, a list of sharing modes; writes `results/<RUN>/<mode>/<load>/`. Its header explains every option |
-| `mech/gate/mode.sh` | the yielding modes and all their options. Only those in the table above and the variants in step `ablate` are part of this round; the rest are experiments, off by default |
+| `mech/gate/mode.sh` | the yielding modes and all their options. Only those in the table above and the variants in the steps `ablate` and `spare` are part of this round; the rest are experiments, off by default |
 | `hostsvc.py`, `hosttrt.py`, `hostload.py` | the host server (ResNet-50, DLRM, BERT-large), its TensorRT engines, its Poisson load generator |
 | `draftsrv2.py`, `draftsrv.py`, `drafter_bench.py` | the drafter server that can be cut and can yield, the model shapes and a plain server, the draft-request generator |
 | `gate.py`, `shim/hostflag.c`, `tools/shim_stat.py` | the flag, the preloaded library that raises it, a tool that shows what the library saw |

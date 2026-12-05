@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # First round on an H100. Every phase writes new directories under results/<TAG>-*; nothing outside this directory is written except the
 # private MPS directory /tmp/mps-$USER-gpu$GPU and one small file in /dev/shm (both per GPU).
-#   bash h100/first.sh all              everything below for DSpark, most valuable first (~7.5 h). Run it again to continue after an interruption
-#   bash h100/first.sh all 1/2 | all 2/2    the same split over two cards, one command per card with a different GPU=<n> (~4 h)
+#   bash h100/first.sh all              everything below for DSpark, most valuable first (~8.5 h). Run it again to continue after an interruption
+#   bash h100/first.sh all 1/2 | all 2/2    the same split over two cards, one command per card with a different GPU=<n> (~4.5 h)
 #   bash h100/first.sh check            one short shared run: is the whole pipeline alive, does the host's flag work? (~5 min, run it first)
 #   bash h100/first.sh drafter          drafters alone: round time and longest piece, 1K and 2K context, uncut and final cut   (~10 min)
 #   bash h100/first.sh host             hosts alone at 1x and 2x the A100 request rates                                        (~15 min)
@@ -11,6 +11,7 @@
 #   bash h100/first.sh alone [dspark|eagle3]          the same drafter load on an otherwise empty card: its capacity without a host (~30 min)
 #   bash h100/first.sh caps [dspark|eagle3]           next to resnet50 under MPS with the drafter capped at 25 / 50 / 75 % of the SMs, 64 / 22 ms (~25 min)
 #   bash h100/first.sh ablate <host>    DSpark next to the host, 64 / 22 ms: the full setting and five variants that change one design choice each (~40 min)
+#   bash h100/first.sh spare <host>     as ablate, but while the host is busy the drafter goes on using the compute units left over: host on 2/3 or 4/5 of the card (~20 min)
 #   bash h100/first.sh window           the full setting next to resnet50 and bert with other batching windows of the host (~40 min)
 #   bash h100/first.sh load             the full setting next to hosts at other request rates, for the capacity curve and model (~55 min)
 #   bash h100/first.sh a100 [dspark|eagle3]           next to resnet50 with the settings of our A100 runs: 1x rate, 2K context, 50 ms (~25 min; not part of "all")
@@ -80,6 +81,7 @@ share)
       "") m=(mps "$g+coarse=1" "$g+$FULL") ;;
       caps) m=(mps-pct25 mps-pct50 mps-pct75) ;;
       full) m=("$g+$FULL") ;;
+      spare) m=("$g+$FULL"); for M in $SPARE; do m+=("$g+$FULL+hsm=$M+patience=0+sat=1.1"); done ;;
       ablate) m=("$g+$FULL" "$g+arows=32+mlp=2+voc=8+sync=tick+gq=1+shim=drive" "$g+arows=8+mlp=8+voc=32+sync=tick+gq=1+injs=1+shim=drive"
                  "$g+arows=16+mlp=4+voc=16+sync=event+gq=1+shim=drive" "$g+$CUT_D+plan=1+shim=drive" "$g+$CUT_D") ;;
     esac
@@ -88,6 +90,16 @@ share)
       bash run_colocate.sh solo-host "${m[@]}" || rc=1
   done; exit $rc ;;
 ablate) WAYS=ablate SETS=${SETS:-64 22 5} exec bash h100/first.sh share "${2:?host}" dspark ;;
+spare)
+  # M = compute units for the host; multiples of 8, which every split on H100 accepts. Needs driver >= 580 (CUDA 13 build); skipped otherwise.
+  mkdir -p results
+  SPARE=${SPARE:-$(CUDA_VISIBLE_DEVICES=$GPU "$VENV/bin/python" -c "
+import torch, gctx
+t = torch.cuda.get_device_properties(0).multi_processor_count; m = [t * 2 // 3 // 8 * 8, t * 4 // 5 // 8 * 8]
+for x in m: gctx.enter(f'first:{x}'); gctx.enter(f'rest:{x}')
+print('SPARE', *m)" 2>"results/$TAG-spare-check.log" | sed -n 's/^SPARE //p')}
+  [ -n "$SPARE" ] || { echo "SKIPPED: this driver / PyTorch cannot split the compute units, see results/$TAG-spare-check.log"; exit 0; }
+  export SPARE; WAYS=spare SETS=${SETS:-64 22 5} exec bash h100/first.sh share "${2:?host}" dspark ;;
 window) rc=0; for x in "resnet50 0" "resnet50 0.5" "resnet50 2" "bert 0" "bert 2"; do read -r h w <<<"$x"
     WAYS=full WIN=$w SETS=${SETS:-64 22 5} bash h100/first.sh share "$h" || rc=1; done; exit $rc ;;
 load) rc=0; for x in "resnet50 1" "resnet50 4" "resnet50 6" "dlrm 4" "dlrm 8" "bert 4" "bert 8"; do read -r h r <<<"$x"
@@ -104,7 +116,7 @@ a100)
   case ${2:-dspark} in dspark) S="64 50 6" ;; *) S="128 50 8" ;; esac
   CTX=2048 RATEX=1 SETS=$S exec bash h100/first.sh share resnet50 "${2:-dspark}" ;;
 all)
-  one=(check drafter host "share resnet50" caps alone "ablate resnet50" window); two=("share dlrm" "share bert" "ablate bert" load)
+  one=(check drafter host "share resnet50" caps alone "ablate resnet50" "spare resnet50" window); two=("share dlrm" "share bert" "ablate bert" "spare dlrm" "spare bert" load)
   case ${2:-} in "") steps=("${one[@]}" "${two[@]}") ;; 1/2) steps=("${one[@]}") ;; 2/2) steps=("${two[@]}") ;; *) echo "all [1/2 | 2/2]"; exit 2 ;; esac
   O=results/$TAG-steps; mkdir -p "$O"; bad=
   if [ "${2:-}" = 2/2 ]; then echo "waiting for the check on the other card"
@@ -126,5 +138,5 @@ all)
   [ -z "$bad" ] && echo "### ALL STEPS DONE" || { echo "### FAILED:$bad. Run the same command again to repeat only these."; exit 1; } ;;
 pack)
   find results/"$TAG"-* -type f \( ! -name '*.jsonl.gz' -o -path '*/solo-host/*' \) | tar czf h100-results.tgz -T - && ls -lh h100-results.tgz ;;
-*) sed -n 2,21p "$0"; exit 2 ;;
+*) sed -n 2,22p "$0"; exit 2 ;;
 esac
