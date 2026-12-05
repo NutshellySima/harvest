@@ -8,6 +8,10 @@ what does it do to the load of the GPU, and how much energy does it save?
 
 **No comparisons and no ablations for now.** Use the full setting only. Do not run `share`, `caps`, `ablate`, `spare` or `window`; `all` does not contain them.
 
+**Loads comparable with prior work.** The main results use the request rates of LithOS (SOSP '25) unchanged: ResNet-50 1000 and BERT-large 30 requests/s, TensorRT with dynamic batching and Poisson arrivals, plus DLRM at 700/s (`RATEX=1`, the default).
+For the load curve, report the host's load as the share of time it keeps the GPU busy alone, as Tally (ASPLOS '25) does, and choose the `LOADS` of `load` so that the hosts cover about 10, 25, 50 and 80 % (LithOS runs its second experiment at about 80 %).
+Report for every host and rate: requests/s, its p99 alone, the busy share, and SM activity.
+
 **Fixed, do not change because of a result:** the host's p99 is at most 1.20x the same host alone (1.10x is shown next to it); at least 97 % of the draft tokens are back before the deadline; DSpark with k = 7, about 1K context, 64 requests per batch
 (128 as a second size); deadlines 22 and 27 ms for 64, 41 ms for 128. The deadlines are estimates and may be replaced later, see `SETS` in the README.
 
