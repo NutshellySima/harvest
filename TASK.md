@@ -13,10 +13,12 @@ what does it do to the load of the GPU, and how much energy does it save?
 
 ## Order of work
 
+**The very first result wanted: B1, the profile of the kernels as they are, without any cutting**, for DSpark and for the hosts (B4). Report it before you start on the cutting (B2).
+
 **First priority: part 2 B, kernels and cutting** (how long each operator is and how much of the SMs and the memory bandwidth it uses; how finely a round can be cut and what that costs; time and power for 1 to 256 requests). It goes before the main runs.
 
 1. `setup.sh`, then `check`, `drafter`, `host` (about 30 minutes plus the installation). They need no attention, so start writing B meanwhile. `check` must end with `CHECK OK`, otherwise report it (README, rule 3); B does not depend on it, go on with B.
-2. **Write and run B** (with the counter class from A, which it needs). It gets a card before anything else does. **Report its tables and figures to your user as soon as they exist**, together with the output of step 1. Do not wait for the rest.
+2. **Write and run B** (with the counter class from A, which it needs), in the order B1, B4, B3, B2. It gets a card before anything else does. **Report its tables and figures to your user as soon as they exist**, together with the output of step 1. Do not wait for the rest.
 3. Start `all` in `tmux`. One card: after B, about 3.5 hours. Two cards: give one card to B and start `all 1/2` on the other at once, then `all 2/2` on the first when B is done (about 2 hours each). It skips what is done.
 4. While it runs, write the rest of part 2: the sampler of A, then D, C, E. Writing is fine next to a measurement, but **do not test on a card or on CPU cores that a run uses**.
 5. Run these, then the repetitions: `SEED=1` and `SEED=2` in front of `main` for the three hosts.
@@ -56,9 +58,10 @@ Metric ids: graphics utilization 1, SM activity 2, SM occupancy (warps in flight
 
 A piece of work that was submitted cannot be interrupted, so the drafter cuts its round into pieces, one CUDA graph each. Read in `draftsrv2.py`: `SegDrafter`, `plist`, `micro`, `_layer_piece`, `_dspark_piece`, `build()`, and the code behind `--piece-profile`. Build the drafter directly, without the server.
 
-1. **Operators.** Split the round by operator without cutting inside an operator. For every kind of piece (attention, the projections, the two halves of the MLP, vocabulary projection, the serial head steps ...): how many per round, time, share of the round, and SM activity,
-   SM occupancy, DRAM use and power while this piece alone is repeated back to back for about 1.5 s. Also the individual kernels of a round from `torch.profiler` (short name, count, mean, longest, total). 64 and 128 requests.
-   *Figure: one bar per operator, SM occupancy inside SM activity, and below it the memory bandwidth. The same for the hosts.*
+1. **Kernels without cutting. Do this first.** Start from the uncut round, as the server runs it without `--seg fine`: list its individual kernels with `torch.profiler` (short name, what it belongs to, count, mean, longest, total, share of the round), so that we see which kernels are long and which are many but short.
+   Then give every kernel that matters (together at least 95 % of the round) its SM activity, SM occupancy and DRAM use. To get them, split the round by operator without cutting inside an operator. For every kind of piece (attention, the projections, the two halves of the MLP, vocabulary projection, the serial head steps ...): how many per round, time, share of the round, and SM activity,
+   SM occupancy, DRAM use and power while this piece alone is repeated back to back for about 1.5 s. If one operator consists of several long kernels, repeat these separately. 64 and 128 requests.
+   *Figure: one bar per kernel or operator, in the order of execution, SM occupancy inside SM activity, and below it the memory bandwidth. The same for the hosts.*
 2. **How finely to cut.** For the settings `rows per attention group : MLP chunks : vocabulary chunks` = none:1:1, 32:2:8, 16:4:16, 8:8:32, and from 16:4:16 one at a time with rows none / 32 / 8, MLP 1 / 2 / 8, vocabulary 1 / 4 / 8 / 32:
    number of pieces, the longest piece, the time of the whole round with all pieces submitted back to back, and its overhead against the uncut round. *Figure: longest piece against extra GPU time.* Drafter alone only, not next to a host.
 3. **Batch size.** The uncut round for 1, 2, 4 ... 256 requests: time, SM activity, DRAM use, power. *Figure: four small panels against the batch size.*
