@@ -13,13 +13,16 @@ what does it do to the load of the GPU, and how much energy does it save?
 
 ## Order of work
 
-1. `setup.sh`, then `check`, `drafter`, `host` (about 30 minutes plus the installation). **Report these to your user at once.** `check` must end with `CHECK OK`, otherwise stop and report (README, rule 3).
-2. Start `all` in `tmux`: two cards `all 1/2` and `all 2/2` (about 2 hours), one card `all` (about 3.5 hours). It continues after what is done.
-3. While it runs, write part 2. Writing is fine next to a measurement, but **do not test on a card or on CPU cores that a run uses**. With one card, test after `all`. With two cards, test as soon as one is finished. A third free card is ideal.
-4. Run part 2, then the repetitions: `SEED=1` and `SEED=2` in front of `main` for the three hosts.
-5. Send back what the last section lists.
+**First priority: part 2 B, kernels and cutting** (how long each operator is and how much of the SMs and the memory bandwidth it uses; how finely a round can be cut and what that costs; time and power for 1 to 256 requests). It goes before the main runs.
 
-If time is short: 1, 2, then in part 2 A, D, C, B, E.
+1. `setup.sh`, then `check`, `drafter`, `host` (about 30 minutes plus the installation). They need no attention, so start writing B meanwhile. `check` must end with `CHECK OK`, otherwise report it (README, rule 3); B does not depend on it, go on with B.
+2. **Write and run B** (with the counter class from A, which it needs). It gets a card before anything else does. **Report its tables and figures to your user as soon as they exist**, together with the output of step 1. Do not wait for the rest.
+3. Start `all` in `tmux`. One card: after B, about 3.5 hours. Two cards: give one card to B and start `all 1/2` on the other at once, then `all 2/2` on the first when B is done (about 2 hours each). It skips what is done.
+4. While it runs, write the rest of part 2: the sampler of A, then D, C, E. Writing is fine next to a measurement, but **do not test on a card or on CPU cores that a run uses**.
+5. Run these, then the repetitions: `SEED=1` and `SEED=2` in front of `main` for the three hosts.
+6. Send back what the last section lists.
+
+If time is short: B, then 1 and 3, then A, D, C. Make the figures of B together with B.
 
 ### What to expect
 
@@ -49,7 +52,7 @@ Metric ids: graphics utilization 1, SM activity 2, SM occupancy (warps in flight
   The runs of `all` that are already done have only `gpu.csv` (utilization and power). Add the counters with a short extra run per host, the full setting only; do not repeat everything.
 - If another monitor holds the counters or they are refused, say so; do not stop somebody else's monitor.
 
-### B. Kernels and cutting (`h100/kernels.py`, each model alone on the card)
+### B. Kernels and cutting: FIRST PRIORITY (`h100/kernels.py`, each model alone on the card)
 
 A piece of work that was submitted cannot be interrupted, so the drafter cuts its round into pieces, one CUDA graph each. Read in `draftsrv2.py`: `SegDrafter`, `plist`, `micro`, `_layer_piece`, `_dspark_piece`, `build()`, and the code behind `--piece-profile`. Build the drafter directly, without the server.
 
