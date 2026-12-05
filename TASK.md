@@ -3,7 +3,7 @@
 You have the H100s and can test everything on the spot. The person who gave you this repository passes messages and files between you and its authors, who have no H100.
 Read README.md first: commands, settings, the rules for agents, how the sharing works. This file says what is wanted, in which order, and specifies the measurements that **do not exist yet and that you should write** (part 2).
 
-**The question.** A drafter (DSpark, 7 tokens per round) shares an H100 with another model's server, the host (ResNet-50, DLRM, BERT-large). A batch of drafts has a deadline. How many batches per deadline can one card take without slowing the host,
+**The question.** A drafter (DSpark, 7 tokens per round) shares an H100 with another model's server, the host (ResNet-50, DLRM, BERT-large). A batch of drafts has a deadline of 20 ms. How large a batch (how many requests) can one card draft within it without slowing the host,
 what does it do to the load of the GPU, and how much energy does it save?
 
 **No comparisons and no ablations for now.** Use the full setting only. Do not run `share`, `caps`, `ablate`, `spare` or `window`; `all` does not contain them.
@@ -12,8 +12,8 @@ what does it do to the load of the GPU, and how much energy does it save?
 For the load curve, report the host's load as the share of time it keeps the GPU busy alone, as Tally (ASPLOS '25) does, and choose the `LOADS` of `load` so that the hosts cover about 10, 25, 50 and 80 % (LithOS runs its second experiment at about 80 %).
 Report for every host and rate: requests/s, its p99 alone, the busy share, and SM activity.
 
-**Fixed, do not change because of a result:** the host's p99 is at most 1.20x the same host alone (1.10x is shown next to it); at least 97 % of the draft tokens are back before the deadline; DSpark with k = 7, about 1K context, 64 requests per batch
-(128 as a second size); deadline 14 ms for 64 and 22 ms for 128: the verification times measured on the target's serving engine (H100, Qwen3-8B, DSpark k = 7). Results under the earlier estimates (22 / 27 / 41 ms) are kept; report them apart and do not mix them.
+**Fixed, do not change because of a result:** the host's p99 is at most 1.20x the same host alone (1.10x is shown next to it); at least 97 % of the draft tokens are back before the deadline; DSpark with k = 7, about 1K context; deadline 20 ms, as the target's side set it; one batch of drafts per deadline, 32 to 256 requests in steps of 32.
+The result is the largest batch that is on time with the host within its limit. Results under the earlier settings (several batches of 64 per deadline, 14 / 22 / 27 / 41 ms) are kept; report them apart and do not mix them.
 
 ## Order of work
 
@@ -74,8 +74,8 @@ A piece of work that was submitted cannot be interrupted, so the drafter cuts it
 
 5. **Adapt the cutting to the H100.** The cutting exists (`--seg fine` in `draftsrv2.py`, in `first.sh` as `CUT_D="arows=<rows per attention group>+mlp=<MLP chunks>+voc=<vocabulary chunks>+sync=tick+gq=1"`, and `+injs=1` cuts the step that takes in the accepted tokens). An H100 is faster, so every piece is shorter
    and the fixed cost of submitting a piece weighs more: the best setting is probably coarser than 16:4:16, which makes a DSpark round 23 to 31 % longer on an A100. Use B1 and B2 as the guide:
-   - Kernels that are short anyway need no cut. Among the settings on the frontier of B2 (longest piece against extra time) take 3 to 5 candidates, 16:4:16 among them, and run each next to ResNet-50, the host with the shortest requests: `CUT_D="..." TAG=cut1 SETS="64 14 5" bash h100/first.sh main resnet50`, `TAG=cut2` and so on.
-   - **Rule for the choice, fixed now:** the most batches that fit with the host at no more than 1.20x; at a tie the smaller host ratio, then the shorter round. Use that one setting for all hosts and all later runs.
+   - Kernels that are short anyway need no cut. Among the settings on the frontier of B2 (longest piece against extra time) take 3 to 5 candidates, 16:4:16 among them, and run each next to ResNet-50, the host with the shortest requests: `CUT_D="..." TAG=cut1 bash h100/first.sh main resnet50`, `TAG=cut2` and so on.
+   - **Rule for the choice, fixed now:** the largest batch per 20 ms that fits with the host at no more than 1.20x; at a tie the smaller host ratio, then the shorter round. Use that one setting for all hosts and all later runs.
    - If the longest piece is one that these parameters do not cut, or a kernel can be cut in a better way on this card, **you may add a new cut** to `draftsrv2.py`: behind a new option that is off by default, with a check that the drafted tokens and the hidden states are the same as without it
      (`tests/test_fine_inj.py` shows how). Report the frontier before and after.
 
@@ -90,16 +90,16 @@ The GPM counters are too slow for this. Use the GPU metrics sampling of Nsight S
 Check the option and metric names of the installed version. The sampling needs root or a driver setting on many machines. **If it is refused, ask your user; do not change driver settings or use sudo on your own.** If it stays impossible, tell us and leave the figure out.
 
 - Separate short runs (about 20 s, a capture of 2 s in the middle), never inside the main runs. Compare the host's p99 with a run without capture, and report the difference.
-- Hosts: ResNet-50 and BERT. Points: host alone; host + drafter with 1 batch per deadline and with the most that fits (from `main`). 64 requests, 14 ms.
+- Hosts: ResNet-50 and BERT. Points: host alone; host + drafter with 64 requests and with the largest batch that fits (from `main`), 20 ms.
 - Keep a reduced file (about 300 ms around the middle, averages over the whole capture), not the raw trace.
 
 ### D. Energy per token (`energy`)
 
 *Figure: energy per token relative to no speculative decoding, for batch sizes 16, 32 and 64, three bars each: no speculative decoding, dedicated (the drafter has its own card), harvested (the drafter runs on the host's card).*
 
-- `b` requests per verification, deadline `D` (default 14 ms for 64, measured on the target's serving engine; 16 and 32 not measured, use 8 and 10 ms and mark them as estimates; make them parameters), one batch of drafts per `D`.
+- `b` requests per verification, deadline `D` (default 20 ms, as in the main results; make it a parameter), one batch of drafts per `D`.
 - **Target.** Write a stand-in with the shape of Qwen3-8B (36 layers, hidden 4096, 32 heads, 8 key/value heads, MLP 12288, vocabulary 151936; the layer classes are in `draftsrv.py`), random weights, 1K context in the cache. Measure time and mean power of one `decode` step (1 new token per request) and one `verify` step
-  (8 new tokens per request, logits for all), as a CUDA graph repeated back to back, and the idle power of the card. The stand-in is slower than the real engine (22.4 against 14 ms for a verify step of 64 requests): take `D` from the real times, and label the energy of the target as from the stand-in. Take the numbers from a file, so that measurements of a real engine can replace it.
+  (8 new tokens per request, logits for all), as a CUDA graph repeated back to back, and the idle power of the card. The stand-in is slower than the real engine (22.4 against 14 ms for a verify step of 64 requests): keep `D` at 20 ms, and label the energy of the target as from the stand-in. Take the numbers from a file, so that measurements of a real engine can replace it.
   Report the `verify` times also for 128 requests and compare them with `D`: if they are far apart, tell us.
 - **Drafter and host.** Mean power over the measured window of three runs with the same host requests (same seed): host alone, host + drafter (full setting), drafter alone on the card. ResNet-50 first, then the others. Make sure that batches of 16 and 32 really run at that size (`GUEST_MAXB`, `maxb`, the bucket list).
 - Energy per period `D` and target:

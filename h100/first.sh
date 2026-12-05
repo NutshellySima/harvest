@@ -6,12 +6,12 @@
 #   bash h100/first.sh check            one short shared run: is the whole pipeline alive, does the host's flag work? (~5 min, run it first)
 #   bash h100/first.sh drafter          drafters alone: round time and longest piece, 1K and 2K context, uncut and final cut   (~10 min)
 #   bash h100/first.sh host             hosts alone at 1x and 2x the A100 request rates                                        (~15 min)
-#   bash h100/first.sh main <host>      the drafter next to resnet50 | dlrm | bert in the full setting only: 64 requests / 14 ms and 128 / 22 ms (~17 min each)
-#   bash h100/first.sh share <host> [dspark|eagle3]   the drafter next to resnet50 | dlrm | bert: 64 requests / 14 ms and 128 / 22 ms, three
+#   bash h100/first.sh main <host>      the drafter next to resnet50 | dlrm | bert in the full setting only: one batch per 20 ms, 32 to 256 requests in steps of 32 (~15 min each)
+#   bash h100/first.sh share <host> [dspark|eagle3]   the drafter next to resnet50 | dlrm | bert: one batch per 20 ms of 32 to 256 requests, three
 #                                       ways of sharing (~70 min each). Default dspark; eagle3 is optional and not part of "all"
 #   bash h100/first.sh alone [dspark|eagle3]          the same drafter load on an otherwise empty card: its capacity without a host (~30 min)
-#   bash h100/first.sh caps [dspark|eagle3]           next to resnet50 under MPS with the drafter capped at 25 / 50 / 75 % of the SMs, 64 / 14 ms (~25 min)
-#   bash h100/first.sh ablate <host>    DSpark next to the host, 64 / 14 ms: the full setting and five variants that change one design choice each (~40 min)
+#   bash h100/first.sh caps [dspark|eagle3]           next to resnet50 under MPS with the drafter capped at 25 / 50 / 75 % of the SMs, 128 and 256 requests / 20 ms (~10 min)
+#   bash h100/first.sh ablate <host>    DSpark next to the host, 128 and 256 requests / 20 ms: the full setting and five variants that change one design choice each (~40 min)
 #   bash h100/first.sh spare <host>     as ablate, but while the host is busy the drafter goes on using the compute units left over: host on 2/3 or 4/5 of the card (~20 min)
 #   bash h100/first.sh window           the full setting next to resnet50 and bert with other batching windows of the host (~40 min)
 #   bash h100/first.sh load             the full setting next to hosts at other request rates (1x = the rates of prior work), for the capacity curve and model (~60 min)
@@ -39,18 +39,20 @@ hostcfg() { case $1 in
   *) echo "unknown host $1"; exit 2 ;; esac; }
 CUT_D=${CUT_D:-arows=16+mlp=4+voc=16+sync=tick+gq=1}      # how DSpark is cut; the default was tuned on an A100
 drafter() { case $1 in      # final settings of each drafter: SETS0, GA = server options, GF = options of the uncut server, FULL = full setting. $2 = requests per batch
-  dspark) SETS0="64 14 5;128 22 5"; GF="--attn-grouped"; MB=$2; FULL="$CUT_D+shim=drive" ;;
-  eagle3) SETS0="64 14 5;128 22 7"; GF="--lean-extend"; MB=128; FULL="arows=16+voc=2+sync=tick+plan=1+shim=drive" ;;
+  dspark) SETS0="$SWEEP"; GF="--attn-grouped"; MB=$2; FULL="$CUT_D+shim=drive" ;;
+  eagle3) SETS0="$SWEEP"; GF="--lean-extend"; MB=128; FULL="arows=16+voc=2+sync=tick+plan=1+shim=drive" ;;
   *) echo "unknown drafter $1"; exit 2 ;; esac; GA="--ctx $CTX --degrade adaptive --margin 1.3"; }
+SWEEP="32 20 1;64 20 1;96 20 1;128 20 1;160 20 1;192 20 1;224 20 1;256 20 1"     # one batch per 20 ms (the deadline the target side gave), 32..256 requests
+S2="128 20 1;256 20 1"; SL="64 20 1;128 20 1;192 20 1;256 20 1"     # fewer sizes in the side steps
 loads() { L=; for n in $(seq "$3"); do L="$L open:$(($1 * n)):$2"; done; }
 case ${1:-} in
 check)
-  ready; hostcfg resnet50; R0=$TAG-check; D=results/$R0/x-gate-maxb=64+$CUT_D+shim=drive/open-64-14
+  ready; hostcfg resnet50; R0=$TAG-check; D=results/$R0/x-gate-maxb=64+$CUT_D+shim=drive/open-64-20
   [ -e "results/$R0" ] && { echo "results/$R0 exists; use another TAG"; exit 1; }
   ( for i in $(seq 900); do [ -e "$D/guest.out" ] && break; sleep 1; done; sleep 14
     "$VENV/bin/python" tools/shim_stat.py "$USER-gpu$GPU" 6 >"results/$R0/flag.txt" 2>&1 ) & w=$!
-  DURATION=25 HOST=resnet50 HOST_ARGS="$HA" HOST_LOAD=rate:$R GUEST=dspark GUEST_SRV=draftsrv2.py GUEST_BATCH=64 GUEST_MAXB=64 DEADLINE=14 \
-    GUEST_ARGS="--ctx 1024 --degrade adaptive --margin 1.3" GUEST_LOADS=open:64:14 RUN=$R0 bash run_colocate.sh solo-host "x:gate@maxb=64+$CUT_D+shim=drive"
+  DURATION=25 HOST=resnet50 HOST_ARGS="$HA" HOST_LOAD=rate:$R GUEST=dspark GUEST_SRV=draftsrv2.py GUEST_BATCH=64 GUEST_MAXB=64 DEADLINE=20 \
+    GUEST_ARGS="--ctx 1024 --degrade adaptive --margin 1.3" GUEST_LOADS=open:64:20 RUN=$R0 bash run_colocate.sh solo-host "x:gate@maxb=64+$CUT_D+shim=drive"
   kill $w 2>/dev/null; cat "results/$R0/flag.txt"; "$VENV/bin/python" h100/summary.py check "results/$R0" ;;
 table) "$VENV/bin/python" h100/summary.py table "$TAG" ;;
 drafter)
@@ -91,7 +93,7 @@ share)
       bash run_colocate.sh solo-host "${m[@]}" || rc=1
   done; exit $rc ;;
 main) WAYS=full exec bash h100/first.sh share "${2:?host}" "${3:-dspark}" ;;
-ablate) WAYS=ablate SETS=${SETS:-64 14 5} exec bash h100/first.sh share "${2:?host}" dspark ;;
+ablate) WAYS=ablate SETS=${SETS:-$S2} exec bash h100/first.sh share "${2:?host}" dspark ;;
 spare)
   # M = compute units for the host; multiples of 8, which every split on H100 accepts. Needs driver >= 580 (CUDA 13 build); skipped otherwise.
   mkdir -p results
@@ -101,20 +103,20 @@ t = torch.cuda.get_device_properties(0).multi_processor_count; m = [t * 2 // 3 /
 for x in m: gctx.enter(f'first:{x}'); gctx.enter(f'rest:{x}')
 print('SPARE', *m)" 2>"results/$TAG-spare-check.log" | sed -n 's/^SPARE //p')}
   [ -n "$SPARE" ] || { echo "SKIPPED: this driver / PyTorch cannot split the compute units, see results/$TAG-spare-check.log"; exit 0; }
-  export SPARE; WAYS=spare SETS=${SETS:-64 14 5} exec bash h100/first.sh share "${2:?host}" dspark ;;
+  export SPARE; WAYS=spare SETS=${SETS:-$S2} exec bash h100/first.sh share "${2:?host}" dspark ;;
 window) rc=0; for x in "resnet50 0" "resnet50 0.5" "resnet50 2" "bert 0" "bert 2"; do read -r h w <<<"$x"
-    WAYS=full WIN=$w SETS=${SETS:-64 14 5} bash h100/first.sh share "$h" || rc=1; done; exit $rc ;;
+    WAYS=full WIN=$w SETS=${SETS:-$S2} bash h100/first.sh share "$h" || rc=1; done; exit $rc ;;
 load) rc=0; IFS=';' read -ra lx <<<"${LOADS:-resnet50 1;resnet50 4;resnet50 6;dlrm 1;dlrm 4;dlrm 8;bert 1;bert 4;bert 8}"      # "<host> <multiple of the base rate>;..."
   for x in "${lx[@]}"; do read -r h r <<<"$x"
-    WAYS=full RATEX=$r SETS=${SETS:-64 14 5} bash h100/first.sh share "$h" || rc=1; done; exit $rc ;;
+    WAYS=full RATEX=$r SETS=${SETS:-$SL} bash h100/first.sh share "$h" || rc=1; done; exit $rc ;;
 alone)
   dr=${2:-dspark}; drafter "$dr" 64; ready; rc=0
-  IFS=';' read -ra sets <<<"${SETS:-$SETS0}"
-  for s in "${sets[@]}"; do read -r b dl nmax <<<"$s"; drafter "$dr" "$b"; loads "$b" "$dl" $((nmax + 2))
+  IFS=';' read -ra sets <<<"${SETS:-$SETS0;320 20 1;384 20 1;512 20 1}"     # alone: also larger batches, to find the dedicated card's limit
+  for s in "${sets[@]}"; do read -r b dl nmax <<<"$s"; drafter "$dr" "$b"; loads "$b" "$dl" $((nmax > 1 ? nmax + 2 : 1))
     HOST=none GUEST=$dr GUEST_SRV=draftsrv2.py GUEST_BATCH=$b GUEST_MAXB=$MB DEADLINE=$dl GUEST_ARGS="$GA $GF" GUEST_LOADS="$L" \
       RUN=$TAG-alone-$dr-b$b-d$dl-c$CTX bash run_colocate.sh solo-guest || rc=1
   done; exit $rc ;;
-caps) WAYS=caps SETS=${SETS:-64 14 5} exec bash h100/first.sh share resnet50 "${2:-dspark}" ;;
+caps) WAYS=caps SETS=${SETS:-$S2} exec bash h100/first.sh share resnet50 "${2:-dspark}" ;;
 a100)
   case ${2:-dspark} in dspark) S="64 50 6" ;; *) S="128 50 8" ;; esac
   CTX=2048 RATEX=1 SETS=$S exec bash h100/first.sh share resnet50 "${2:-dspark}" ;;

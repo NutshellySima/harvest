@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tables for the H100 round (h100/first.sh). Only reads results/.
-  summary.py table <TAG>          drafters alone, hosts alone, shared runs, and how many batches fit
+  summary.py table <TAG>          drafters alone, hosts alone, shared runs, how many batches fit, and how many requests per deadline fit
   summary.py check results/<run>  verdict for the short pipeline check (exit 1 on failure)
 Definitions: host ratio = host p99 / p99 of the solo-host run in the same directory. on time = mean draft tokens that were back before the
 deadline / the drafter's full round, 7 for DSpark and 6 for EAGLE-3 (a late round counts 0). A load passes when on time >= 97 % and the ratio is <= the limit (1.20 main, 1.10 also shown)."""
@@ -83,7 +83,7 @@ def table(tag):
                       f"{h.get('n_err')} | {sum(u) / max(1, len(u)):.0f} | {flag(m, h, None)} |")
     print("\n## shared runs\n\n| run | way of sharing | batches per deadline | host p99 ms | host ratio | on time | full rounds | round p50 / p99 ms | notes |\n"
           "|---|---|---|---|---|---|---|---|---|")
-    fit, most = {}, {}
+    fit, most, rfit, rmost = {}, {}, {}, {}
     for run in sorted(glob.glob(f"results/{tag}-share-*")):
         ss, name = segs(run), os.path.basename(run)
         solo = [h for mode, _, _, h, _ in ss if mode == "solo-host" and h]
@@ -99,11 +99,15 @@ def table(tag):
             print(f"| {name} | {label(mode)} | {n:g} | {h['e2e_p99_ms']} | {r:.2f} | {100 * ot:.1f}% | {100 * (g.get('full_frac') or 0):.1f}% | "
                   f"{g.get('e2e_p50_ms')} / {g.get('e2e_p99_ms')} | {flag(m, h, g)} |")
             f = fit.setdefault((name, label(mode)), {L: 0 for L in LIMITS})
+            rk, nr = (re.sub(r"-b\d+", "", name), label(mode)), reqs(ld)      # requests per deadline, over all batch sizes of a run family
+            rf = rfit.setdefault(rk, {L: 0 for L in LIMITS})
+            rmost[rk] = max(nr, rmost.get(rk, 0))
             for L in LIMITS:
                 if r <= L and ot >= ONTIME:
                     f[L] = max(f[L], n)
+                    rf[L] = max(rf[L], nr)
     print("\n## drafter on an otherwise empty card\n\n| run | batches per deadline | on time | round p50 / p99 ms | notes |\n|---|---|---|---|---|")
-    ded = {}
+    ded, rded = {}, {}
     for run in sorted(glob.glob(f"results/{tag}-alone-*")):
         for mode, ld, m, h, g in segs(run):
             n = int(re.match(r"open-(\d+)", ld).group(1)) / int(m.get("guest_batch") or 64)
@@ -114,8 +118,11 @@ def table(tag):
             print(f"| {os.path.basename(run)} | {n:g} | {100 * ot:.1f}% | {g.get('e2e_p50_ms')} / {g.get('e2e_p99_ms')} | {flag(m, None, g)} |")
             k = os.path.basename(run)
             ded.setdefault(k, [0, 0])[1] = max(n, ded.get(k, [0, 0])[1])
+            rk = re.sub(r"-b\d+", "", k)
+            rded.setdefault(rk, [0, 0])[1] = max(reqs(ld), rded.get(rk, [0, 0])[1])
             if ot >= ONTIME:
                 ded[k][0] = max(ded[k][0], n)
+                rded[rk][0] = max(rded[rk][0], reqs(ld))
     plus = lambda v, top: f"{v:g}" + ("+" if v and v >= top else "")
     print("\n## batches that fit (a + means the largest number that was tried still fits: repeat with a larger one in SETS)\n\n"
           "| run | way of sharing | " + " | ".join(f"host <= {L:.2f}x" for L in LIMITS) + " |\n|---|---|" + "---|" * len(LIMITS))
@@ -123,6 +130,16 @@ def table(tag):
         print(f"| {k} | no host | " + " | ".join([plus(v, top)] * len(LIMITS)) + " |")
     for key, f in fit.items():
         print(f"| {key[0]} | {key[1]} | " + " | ".join(plus(f[L], most[key]) for L in LIMITS) + " |")
+    print("\n## requests per deadline that fit (largest over all batch sizes tried; a + means the largest that was tried still fits)\n\n"
+          "| runs | way of sharing | " + " | ".join(f"host <= {L:.2f}x" for L in LIMITS) + " |\n|---|---|" + "---|" * len(LIMITS))
+    for k, (v, top) in rded.items():
+        print(f"| {k} | no host | " + " | ".join([plus(v, top)] * len(LIMITS)) + " |")
+    for key, f in rfit.items():
+        print(f"| {key[0]} | {key[1]} | " + " | ".join(plus(f[L], rmost[key]) for L in LIMITS) + " |")
+
+
+def reqs(ld):
+    return int(re.match(r"open-(\d+)", ld).group(1))
 
 
 def check(run):
