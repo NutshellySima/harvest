@@ -44,7 +44,7 @@ tmux new -d -s harvest1 "GPU=1 bash h100/first.sh all 2/2 2>&1 | tee all-1.log"
 | `check` | 1 | 5 min | is the whole pipeline alive, does the host's flag work? `all` stops here if not |
 | `drafter` | 1 | 10 min | one round and its longest uninterruptible piece, drafter alone, 64 and 128 requests, 1K and 2K context (DSpark, and EAGLE-3 for comparison) |
 | `host` | 1 | 15 min | hosts alone at 1x and 2x the base request rates |
-| `main resnet50` | 1 | 25 min | DSpark next to ResNet-50 in the full setting: 64 requests / 22 ms, 64 / 27 ms and 128 / 41 ms |
+| `main resnet50` | 1 | 17 min | DSpark next to ResNet-50 in the full setting: 64 requests / 14 ms and 128 / 22 ms |
 | `alone` | 1 | 30 min | the same drafter load with no host: the capacity of a dedicated card |
 | `main dlrm`, `main bert` | 2 | 25 min each | as `main resnet50`, other hosts |
 | `load` | 2 | 55 min | the full setting next to busier hosts: ResNet-50 at 2x, 4x and 6x the base rate, DLRM at 4x and 8x, BERT at 2x, 4x and 8x |
@@ -55,8 +55,8 @@ Comparisons and ablations are **not part of `all`**. Run them only when you are 
 | step | time | what it measures |
 |---|---|---|
 | `share <host>` | 70 min | three ways of sharing: direct sharing, yielding without cutting, and the full setting |
-| `caps` | 25 min | next to ResNet-50, 64 requests / 22 ms, under MPS with the drafter capped at 25, 50 and 75 % of the compute units |
-| `ablate <host>` | 40 min | 64 / 22 ms: the full setting and five variants that change one choice each (coarser and finer pieces, pieces waited for instead of timed, planning that counts the time spent yielding, the flag raised by the host's own code) |
+| `caps` | 25 min | next to ResNet-50, 64 requests / 14 ms, under MPS with the drafter capped at 25, 50 and 75 % of the compute units |
+| `ablate <host>` | 40 min | 64 / 14 ms: the full setting and five variants that change one choice each (coarser and finer pieces, pieces waited for instead of timed, planning that counts the time spent yielding, the flag raised by the host's own code) |
 | `spare <host>` | 20 min | the full setting, but while the host is busy the drafter continues on the compute units the host does not get (host on 2/3 or 4/5 of the card). Skipped by itself when the driver is older than 580 |
 | `window` | 40 min | the full setting with other batching windows of the host: ResNet-50 with 0, 0.5 and 2 ms, BERT with 0 and 2 ms (everything else uses 1 ms) |
 
@@ -77,7 +77,7 @@ Optional, not part of `all`: EAGLE-3 next to a host (`share <host> eagle3`, `alo
 5. Do not delete, rename or edit results. Report failed and bad results exactly like good ones.
 6. When it is done, look at two things and repeat if needed, with a new `TAG` so that nothing is overwritten:
    - "batches that fit" shows a `+`: the largest number that was tried still fits. Repeat that step with a larger last number, for example
-     `TAG=h2 SETS="64 22 8" bash h100/first.sh main resnet50`.
+     `TAG=h2 SETS="64 14 8" bash h100/first.sh main resnet50`.
    - A high host rate in `load` may be more than the host can serve at all: then its p99 alone is already huge. That is a valid result, say so and leave the row in.
    - The GPU utilization under "hosts alone". `main` uses the rates of prior work unchanged (1000, 700 and 30 requests/s), so that the numbers can be compared with it. Report the utilization they give on this card; do not change `RATEX` to match the A100.
 7. Repeat `main` for the three hosts with other arrival sequences: `SEED=1 bash h100/first.sh main resnet50`, then `SEED=2`.
@@ -88,7 +88,7 @@ Optional, not part of `all`: EAGLE-3 next to a host (`share <host> eagle3`, `alo
 
 ### Settings
 
-The deadlines are parameters. A batch of 64 is one half of 128 running requests: the target verifies one half while the drafter works on the other. Use the verification time of your own target if you know it: `SETS="64 18 5" bash h100/first.sh main resnet50`.
+The deadlines are parameters. A batch of 64 is one half of 128 running requests: the target verifies one half while the drafter works on the other. The defaults are the verification times measured on the target's serving engine (H100, Qwen3-8B, DSpark k = 7, 2026-12-04): 14 ms for 64 requests and 22 ms for 128 (a batch of 128 is one half of 256). Results under the earlier estimates (22 / 27 / 41 ms) are kept and are not mixed with these.
 
 | variable | default | meaning |
 |---|---|---|
@@ -99,7 +99,7 @@ The deadlines are parameters. A batch of 64 is one half of 128 running requests:
 | `RATEX` | 1 | multiplier of the host's request rate in `main` and `share`. 1 = ResNet-50 1000, BERT-large 30 requests/s, the rates of LithOS (SOSP '25), and DLRM 700 |
 | `LOADS` | see `first.sh` | `load` only: `"<host> <multiple of the base rate>;..."` |
 | `CTX` | 1024 | tokens of context per draft request in `main`, `share` and `alone` |
-| `SETS` | `64 22 5;64 27 5;128 41 5` | `<requests per batch> <deadline ms> <most batches per deadline>` (EAGLE-3: `64 22 5;64 27 6;128 41 7`) |
+| `SETS` | `64 14 5;128 22 5` | `<requests per batch> <deadline ms> <most batches per deadline>` (EAGLE-3: `64 14 5;128 22 7`) |
 | `CUT_D` | `arows=16+mlp=4+voc=16+sync=tick+gq=1` | how DSpark is cut. Tuned on an A100 |
 | `CPUS` | chosen by `h100/pick_cpus.py` | `<6 cores>,<their 6 hyperthread siblings>` |
 
