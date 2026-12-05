@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # First round on an H100. Every phase writes new directories under results/<TAG>-*; nothing outside this directory is written except the
 # private MPS directory /tmp/mps-$USER-gpu$GPU and one small file in /dev/shm (both per GPU).
-#   bash h100/first.sh all              everything below for DSpark, most valuable first (~5.5 h). Run it again to continue after an interruption
+#   bash h100/first.sh all              everything below for DSpark, most valuable first (~7.5 h). Run it again to continue after an interruption
+#   bash h100/first.sh all 1/2 | all 2/2    the same split over two cards, one command per card with a different GPU=<n> (~4 h)
 #   bash h100/first.sh check            one short shared run: is the whole pipeline alive, does the host's flag work? (~5 min, run it first)
 #   bash h100/first.sh drafter          drafters alone: round time and longest piece, 1K and 2K context, uncut and final cut   (~10 min)
 #   bash h100/first.sh host             hosts alone at 1x and 2x the A100 request rates                                        (~15 min)
@@ -9,6 +10,9 @@
 #                                       ways of sharing (~70 min each). Default dspark; eagle3 is optional and not part of "all"
 #   bash h100/first.sh alone [dspark|eagle3]          the same drafter load on an otherwise empty card: its capacity without a host (~30 min)
 #   bash h100/first.sh caps [dspark|eagle3]           next to resnet50 under MPS with the drafter capped at 25 / 50 / 75 % of the SMs, 64 / 22 ms (~25 min)
+#   bash h100/first.sh ablate <host>    DSpark next to the host, 64 / 22 ms: the full setting and five variants that change one design choice each (~40 min)
+#   bash h100/first.sh window           the full setting next to resnet50 and bert with other batching windows of the host (~40 min)
+#   bash h100/first.sh load             the full setting next to hosts at other request rates, for the capacity curve and model (~55 min)
 #   bash h100/first.sh a100 [dspark|eagle3]           next to resnet50 with the settings of our A100 runs: 1x rate, 2K context, 50 ms (~25 min; not part of "all")
 #   bash h100/first.sh table            all results so far as tables
 #   bash h100/first.sh pack             h100-results.tgz to send back (summaries, logs, and the request logs of the hosts alone)
@@ -52,7 +56,7 @@ drafter)
   O=results/$TAG-drafter; mkdir -p "$O"; rc=0
   nvidia-smi --query-gpu=name,driver_version,clocks.max.sm --format=csv,noheader >"$O/gpu.txt"
   for c in 1024 2048; do
-    one() { n=$1; shift; CUDA_VISIBLE_DEVICES=$GPU "$VENV/bin/python" draftsrv2.py "$@" --ctx $c --max-batch 128 --buckets 64,128 \
+    one() { n=$1; shift; CUDA_VISIBLE_DEVICES=$GPU taskset -c "$CPUS" "$VENV/bin/python" draftsrv2.py "$@" --ctx $c --max-batch 128 --buckets 64,128 \
             --piece-profile "$O/$n-$c.json" >"$O/$n-$c.log" 2>&1; e=$?; [ $e = 0 ] || rc=1; echo "== $n ctx $c (exit $e)"; grep -E "PIECES|Error|ERROR" "$O/$n-$c.log" | cut -c1-600; }
     one dspark-uncut  --drafter dspark
     one dspark-uncut-gq --drafter dspark --attn-grouped
@@ -69,13 +73,25 @@ host)
       HOST=$h HOST_ARGS="$HA" HOST_LOAD=rate:$((R * x)) GUEST=none RUN=$TAG-host-$h-x$x bash run_colocate.sh solo-host || rc=1; done; done; exit $rc ;;
 share)
   h=${2:?host}; dr=${3:-dspark}; hostcfg "$h"; drafter "$dr" 64; ready; rc=0
+  [ -n "${WIN:-}" ] && HA=${HA/--batch-delay-ms * --delay/--batch-delay-ms $WIN --delay}      # WIN, WAYS: set by the steps below
   IFS=';' read -ra sets <<<"${SETS:-$SETS0}"
-  for s in "${sets[@]}"; do read -r b dl nmax <<<"$s"; drafter "$dr" "$b"; loads "$b" "$dl" "$nmax"
-    m=(mps "x:gate@maxb=$MB+coarse=1" "x:gate@maxb=$MB+$FULL"); [ -n "${CAPS:-}" ] && m=(mps-pct25 mps-pct50 mps-pct75)
+  for s in "${sets[@]}"; do read -r b dl nmax <<<"$s"; drafter "$dr" "$b"; loads "$b" "$dl" "$nmax"; g="x:gate@maxb=$MB"
+    case ${WAYS:-} in
+      "") m=(mps "$g+coarse=1" "$g+$FULL") ;;
+      caps) m=(mps-pct25 mps-pct50 mps-pct75) ;;
+      full) m=("$g+$FULL") ;;
+      ablate) m=("$g+$FULL" "$g+arows=32+mlp=2+voc=8+sync=tick+gq=1+shim=drive" "$g+arows=8+mlp=8+voc=32+sync=tick+gq=1+injs=1+shim=drive"
+                 "$g+arows=16+mlp=4+voc=16+sync=event+gq=1+shim=drive" "$g+$CUT_D+plan=1+shim=drive" "$g+$CUT_D") ;;
+    esac
     HOST=$h HOST_ARGS="$HA" HOST_LOAD=rate:$((R * RATEX)) GUEST=$dr GUEST_SRV=draftsrv2.py GUEST_BATCH=$b GUEST_MAXB=$MB DEADLINE=$dl \
-      GUEST_ARGS="$GA" GUEST_LOADS="$L" RUN=$TAG-share-$h-$dr-b$b-d$dl-c$CTX-x$RATEX${CAPS:+-caps}${SEED:+-s$SEED} \
+      GUEST_ARGS="$GA" GUEST_LOADS="$L" RUN=$TAG-share-$h-$dr-b$b-d$dl-c$CTX-x$RATEX${WIN:+-w$WIN}${WAYS:+-$WAYS}${SEED:+-s$SEED} \
       bash run_colocate.sh solo-host "${m[@]}" || rc=1
   done; exit $rc ;;
+ablate) WAYS=ablate SETS=${SETS:-64 22 5} exec bash h100/first.sh share "${2:?host}" dspark ;;
+window) rc=0; for x in "resnet50 0" "resnet50 0.5" "resnet50 2" "bert 0" "bert 2"; do read -r h w <<<"$x"
+    WAYS=full WIN=$w SETS=${SETS:-64 22 5} bash h100/first.sh share "$h" || rc=1; done; exit $rc ;;
+load) rc=0; for x in "resnet50 1" "resnet50 4" "resnet50 6" "dlrm 4" "dlrm 8" "bert 4" "bert 8"; do read -r h r <<<"$x"
+    WAYS=full RATEX=$r SETS=${SETS:-64 22 5} bash h100/first.sh share "$h" || rc=1; done; exit $rc ;;
 alone)
   dr=${2:-dspark}; drafter "$dr" 64; ready; rc=0
   IFS=';' read -ra sets <<<"${SETS:-$SETS0}"
@@ -83,22 +99,32 @@ alone)
     HOST=none GUEST=$dr GUEST_SRV=draftsrv2.py GUEST_BATCH=$b GUEST_MAXB=$MB DEADLINE=$dl GUEST_ARGS="$GA $GF" GUEST_LOADS="$L" \
       RUN=$TAG-alone-$dr-b$b-d$dl-c$CTX bash run_colocate.sh solo-guest || rc=1
   done; exit $rc ;;
-caps) CAPS=1 SETS=${SETS:-64 22 5} exec bash h100/first.sh share resnet50 "${2:-dspark}" ;;
+caps) WAYS=caps SETS=${SETS:-64 22 5} exec bash h100/first.sh share resnet50 "${2:-dspark}" ;;
 a100)
   case ${2:-dspark} in dspark) S="64 50 6" ;; *) S="128 50 8" ;; esac
   CTX=2048 RATEX=1 SETS=$S exec bash h100/first.sh share resnet50 "${2:-dspark}" ;;
 all)
-  ready; O=results/$TAG-steps; mkdir -p "$O"; bad=
-  for st in check drafter host "share resnet50" alone caps "share dlrm" "share bert"; do
+  one=(check drafter host "share resnet50" caps alone "ablate resnet50" window); two=("share dlrm" "share bert" "ablate bert" load)
+  case ${2:-} in "") steps=("${one[@]}" "${two[@]}") ;; 1/2) steps=("${one[@]}") ;; 2/2) steps=("${two[@]}") ;; *) echo "all [1/2 | 2/2]"; exit 2 ;; esac
+  O=results/$TAG-steps; mkdir -p "$O"; bad=
+  if [ "${2:-}" = 2/2 ]; then echo "waiting for the check on the other card"
+    for i in $(seq 2400); do [ -e "$O/check.done" ] || [ -e "$O/check.failed" ] && break; sleep 1; done
+    [ -e "$O/check.done" ] || { echo "No successful check (40 min). Not starting."; exit 1; }; fi
+  rm -f "$O/cpus-gpu$GPU"
+  AVOID=$(cat "$O"/cpus-gpu* 2>/dev/null | paste -sd, -); export AVOID      # cores of the run on the other card
+  ready; echo "$CPUS" >"$O/cpus-gpu$GPU"; trap 'rm -f "$O/cpus-gpu$GPU"' EXIT
+  for st in "${steps[@]}"; do
     f=$O/${st// /-}; [ -e "$f.done" ] && { echo "### $st: done before"; continue; }
-    echo "### $st  ($(date +%T))"
+    echo "### $st  ($(date +%T))"; rm -f "$f.failed"
     if bash h100/first.sh $st 2>&1 | tee "$f.log"; then touch "$f.done"; else
-      bad="$bad [$st]"; echo "### $st FAILED, see $f.log"
+      bad="$bad [$st]"; touch "$f.failed"; echo "### $st FAILED, see $f.log"
       [ "$st" = check ] && { echo "The check failed: not going on. Fix the cause, remove results/$TAG-check, run 'all' again."; exit 1; }; fi
   done
-  bash h100/first.sh table | tee "$O/table.md"; bash h100/first.sh pack
-  [ -z "$bad" ] && echo "### ALL STEPS DONE" || { echo "### FAILED:$bad. Run 'all' again to repeat only these."; exit 1; } ;;
+  bash h100/first.sh table | tee "$O/table.md"
+  for st in "${one[@]}" "${two[@]}"; do [ -e "$O/${st// /-}.done" ] || [ -e "$O/${st// /-}.failed" ] || { echo "### this card is finished, the other one is still at work; run 'table' and 'pack' when it is done"; break; }; done
+  bash h100/first.sh pack
+  [ -z "$bad" ] && echo "### ALL STEPS DONE" || { echo "### FAILED:$bad. Run the same command again to repeat only these."; exit 1; } ;;
 pack)
   find results/"$TAG"-* -type f \( ! -name '*.jsonl.gz' -o -path '*/solo-host/*' \) | tar czf h100-results.tgz -T - && ls -lh h100-results.tgz ;;
-*) sed -n 2,19p "$0"; exit 2 ;;
+*) sed -n 2,21p "$0"; exit 2 ;;
 esac

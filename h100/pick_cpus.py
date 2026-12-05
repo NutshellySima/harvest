@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pick the CPU list run_colocate.sh wants (CPUS="<6 cores>,<their 6 hyperthread siblings>") for one GPU: physical cores on the
 GPU's NUMA node that were idle for the last second. Without hyperthreading: 12 different cores. Prints the list; exits 1 when there are
-not 6 idle physical cores (then set CPUS by hand, or accept noisy host latencies).   python3 h100/pick_cpus.py <gpu index>"""
+not 6 idle physical cores (then set CPUS by hand, or accept noisy host latencies). AVOID=<list> in the environment: cores that are taken.   python3 h100/pick_cpus.py <gpu index>"""
 import glob, os, subprocess, sys, time
 
 
@@ -25,7 +25,7 @@ def stat():
 
 
 gpu = sys.argv[1] if len(sys.argv) > 1 else "0"
-allowed = os.sched_getaffinity(0)
+allowed = os.sched_getaffinity(0) - {int(x) for x in os.environ.get("AVOID", "").split(",") if x.strip()}
 bus = subprocess.run(["nvidia-smi", "-i", gpu, "--query-gpu=pci.bus_id", "--format=csv,noheader"], capture_output=True, text=True).stdout.strip().lower()
 node = -1
 for d in glob.glob("/sys/bus/pci/devices/*"):

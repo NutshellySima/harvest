@@ -31,7 +31,23 @@ def label(mode):
     if mode.startswith("mps-pct"):
         return f"direct sharing, drafter capped at {mode[7:]}% of the SMs"
     return {"solo-host": "host alone", "mps": "direct sharing"}.get(mode) or \
-        ("yield, not cut" if "coarse=1" in mode else "full setting" if "shim=drive" in mode else mode)
+        ("yield, not cut" if "coarse=1" in mode else variant(mode))
+
+
+BASE = [dict(arows="16", mlp="4", voc="16", sync="tick", gq="1", shim="drive"), dict(arows="16", voc="2", sync="tick", plan="1", shim="drive")]
+WHAT = {"arows=32": "coarser pieces", "arows=8": "finer pieces", "sync=event": "pieces waited for, not timed", "plan=1": "planning counts the time spent yielding",
+        "shim=": "flag raised by the host's own code"}
+
+
+def variant(mode):
+    """A yielding mode in words: the full setting, or what is different from it."""
+    o = dict(kv.split("=", 1) for kv in mode.split("maxb=", 1)[-1].split("+")[1:] if "=" in kv)
+    if o in BASE:
+        return "full setting"
+    base = BASE[0] if "mlp" in o else BASE[1]
+    diff = [f"{k}={o.get(k, '')}" for k in sorted(set(o) | set(base)) if o.get(k) != base.get(k)]
+    words = [WHAT[d] for d in diff if d in WHAT]
+    return "full setting, but " + (", ".join(words) if words else " ".join(diff))
 
 
 def flag(m, h, g):

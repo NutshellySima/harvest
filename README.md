@@ -27,29 +27,40 @@ That is why `check` comes first.
 git clone https://github.com/NutshellySima/harvest.git && cd harvest
 export GPU=0                        # a card nobody else uses
 bash h100/setup.sh                  # once: ./.venv with PyTorch and TensorRT (several GB), and the small C library in shim/
-tmux new -d -s harvest "GPU=$GPU bash h100/first.sh all 2>&1 | tee all.log"      # about 5.5 hours
+tmux new -d -s harvest "GPU=$GPU bash h100/first.sh all 2>&1 | tee all.log"      # about 7.5 hours on one card
+```
+
+With **two free cards** start the two halves side by side instead, from the same directory (about 4 hours). The second one waits by itself until the check on the first card has passed:
+
+```bash
+tmux new -d -s harvest0 "GPU=0 bash h100/first.sh all 1/2 2>&1 | tee all-0.log"
+tmux new -d -s harvest1 "GPU=1 bash h100/first.sh all 2/2 2>&1 | tee all-1.log"
 ```
 
 `all` runs these steps for the DSpark drafter, most valuable first, and ends with the tables and `h100-results.tgz`:
 
-| step (`bash h100/first.sh <step>`) | time | what it measures |
-|---|---|---|
-| `check` | 5 min | is the whole pipeline alive, does the host's flag work? `all` stops here if not |
-| `drafter` | 10 min | one round and its longest uninterruptible piece, drafter alone, 64 and 128 requests, 1K and 2K context (DSpark, and EAGLE-3 for comparison) |
-| `host` | 15 min | hosts alone at 1x and 2x the A100 request rates |
-| `share resnet50` | 70 min | DSpark next to ResNet-50: 64 requests / 22 ms, 64 / 27 ms and 128 / 41 ms, three ways of sharing |
-| `alone` | 30 min | the same drafter load with no host: the capacity of a dedicated card |
-| `caps` | 25 min | next to ResNet-50, 64 requests / 22 ms, under MPS with the drafter capped at 25, 50 and 75 % of the compute units |
-| `share dlrm`, `share bert` | 70 min each | as above, other hosts |
-| `table`, `pack` | seconds | all results so far as tables; the archive to send back. Both work at any time |
+| step (`bash h100/first.sh <step>`) | half | time | what it measures |
+|---|---|---|---|
+| `check` | 1 | 5 min | is the whole pipeline alive, does the host's flag work? `all` stops here if not |
+| `drafter` | 1 | 10 min | one round and its longest uninterruptible piece, drafter alone, 64 and 128 requests, 1K and 2K context (DSpark, and EAGLE-3 for comparison) |
+| `host` | 1 | 15 min | hosts alone at 1x and 2x the A100 request rates |
+| `share resnet50` | 1 | 70 min | DSpark next to ResNet-50: 64 requests / 22 ms, 64 / 27 ms and 128 / 41 ms, three ways of sharing |
+| `caps` | 1 | 25 min | next to ResNet-50, 64 requests / 22 ms, under MPS with the drafter capped at 25, 50 and 75 % of the compute units |
+| `alone` | 1 | 30 min | the same drafter load with no host: the capacity of a dedicated card |
+| `ablate resnet50` | 1 | 40 min | 64 / 22 ms: the full setting and five variants that change one choice each (coarser and finer pieces, pieces waited for instead of timed, planning that counts the time spent yielding, the flag raised by the host's own code) |
+| `window` | 1 | 40 min | the full setting with other batching windows of the host: ResNet-50 with 0, 0.5 and 2 ms, BERT with 0 and 2 ms (everything else uses 1 ms) |
+| `share dlrm`, `share bert` | 2 | 70 min each | as `share resnet50`, other hosts |
+| `ablate bert` | 2 | 40 min | as `ablate resnet50` |
+| `load` | 2 | 55 min | the full setting next to ResNet-50 at 1x, 4x and 6x the A100 rate, DLRM and BERT at 4x and 8x |
+| `table`, `pack` | | seconds | all results so far as tables; the archive to send back. Both work at any time |
 
-The durations are estimates. After an interruption start `all` again: finished steps are skipped, the interrupted one is repeated.
+The durations are estimates. After an interruption start the same command again: finished steps are skipped, the interrupted one is repeated.
 Optional, not part of `all`: EAGLE-3 next to a host (`share <host> eagle3`, `alone eagle3`), and `a100`, ResNet-50 with the settings of our A100 runs (1x rate, 2K context, 64 requests / 50 ms).
 
 ### If you are an AI agent running this for somebody
 
-1. Check that the card is free (`nvidia-smi`) and stays yours for about 6 hours. If other people use the machine, ask your user first.
-2. Run `setup.sh`, then `all` in `tmux` as above. Look at `all.log` now and then. Run nothing else on the card or on the CPU cores it printed (`CPUS=`).
+1. Check that the card is free (`nvidia-smi`) and stays yours for about 8 hours (two cards: about 4.5 hours). Two cards must not be shared with anybody either, and they need 12 idle physical cores together. If other people use the machine, ask your user first.
+2. Run `setup.sh`, then `all` in `tmux` as above. Look at the logs now and then. Report the output of `check` and `drafter` to your user as soon as they are done. Run nothing else on the card or on the CPU cores it printed (`CPUS=`).
 3. **If `check` fails, do not work around it.** The drafter yields by reading a flag that a library preloaded into the host raises when it sees the host's CUDA calls.
    With another CUDA or TensorRT version it may see nothing; then the drafter silently never yields and every later number is wrong. Send back the output and `results/h1-check/`.
 4. You may fix environment problems (a missing package, a path); write down every change. **Do not change** the drafter, the flag, the library in `shim/`, the load generators,
@@ -59,10 +70,11 @@ Optional, not part of `all`: EAGLE-3 next to a host (`share <host> eagle3`, `alo
 6. When it is done, look at two things and repeat if needed, with a new `TAG` so that nothing is overwritten:
    - "batches that fit" shows a `+`: the largest number that was tried still fits. Repeat that step with a larger last number, for example
      `TAG=h2 SETS="64 22 8" bash h100/first.sh share resnet50`.
+   - A high host rate in `load` may be more than the host can serve at all: then its p99 alone is already huge. That is a valid result, say so and leave the row in.
    - The GPU utilization under "hosts alone". On the A100 the 1x rates (1000, 700 and 30 requests/s) kept the card about 30 %, 10 % and 8 % busy, and `share` uses 2x.
      If 2x is far from those shares on this card, say so; `RATEX=<n>` changes it for `share`.
 7. With time left, repeat `share resnet50` with other arrival sequences: `SEED=1 bash h100/first.sh share resnet50`, then `SEED=2`.
-8. Send back: the GPU name and count, the driver version, `nproc`; the output of `bash h100/first.sh table`; `h100-results.tgz` (run `pack` again after a repeat; with another `TAG`,
+8. Send back: the GPU name and count, the driver version, `nproc`; the output of `bash h100/first.sh table`; `h100-results.tgz` (run `pack` again after a repeat or when both cards are done; with another `TAG`,
    `TAG=h2 bash h100/first.sh pack` writes the same file name, so rename the first archive); what you changed, what failed, what you did not run, and what else ran on the machine.
    The archive contains the machine's host name and, if somebody else was on the card, their user name: hand it to your user, do not upload it anywhere.
 9. Leave the machine clean: no process of yours in `nvidia-smi`, no MPS daemon of yours running.
@@ -117,7 +129,7 @@ Comments in the code number the stages: level 0 is direct sharing, level 1 yield
 |---|---|
 | `h100/` | the entry points above: `setup.sh`, `first.sh`, `summary.py` (tables), `pick_cpus.py` |
 | `run_colocate.sh` | one host and one drafter on one GPU, a list of sharing modes; writes `results/<RUN>/<mode>/<load>/`. Its header explains every option |
-| `mech/gate/mode.sh` | the yielding modes and all their options. Only those in the table above are part of this round; the rest are experiments, off by default |
+| `mech/gate/mode.sh` | the yielding modes and all their options. Only those in the table above and the variants in step `ablate` are part of this round; the rest are experiments, off by default |
 | `hostsvc.py`, `hosttrt.py`, `hostload.py` | the host server (ResNet-50, DLRM, BERT-large), its TensorRT engines, its Poisson load generator |
 | `draftsrv2.py`, `draftsrv.py`, `drafter_bench.py` | the drafter server that can be cut and can yield, the model shapes and a plain server, the draft-request generator |
 | `gate.py`, `shim/hostflag.c`, `tools/shim_stat.py` | the flag, the preloaded library that raises it, a tool that shows what the library saw |
