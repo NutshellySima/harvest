@@ -1,0 +1,106 @@
+# What to do: for the AI agent on the H100 machine
+
+You have the H100s and can test everything on the spot. The person who gave you this repository passes messages and files between you and its authors, who have no H100.
+Read README.md first: commands, settings, the rules for agents, how the sharing works. This file says what is wanted, in which order, and specifies the measurements that **do not exist yet and that you should write** (part 2).
+
+**The question.** A drafter (DSpark, 7 tokens per round) shares an H100 with another model's server, the host (ResNet-50, DLRM, BERT-large). A batch of drafts has a deadline. How many batches per deadline can one card take without slowing the host,
+how much better is our way of sharing than the simple ones, which design choice matters, what does it do to the load of the GPU, and how much energy does it save?
+
+**Fixed, do not change because of a result:** the host's p99 is at most 1.20x the same host alone (1.10x is shown next to it); at least 97 % of the draft tokens are back before the deadline; DSpark with k = 7, about 1K context, 64 requests per batch
+(128 as a second size); deadlines 22 and 27 ms for 64, 41 ms for 128. The deadlines are estimates and may be replaced later, see `SETS` in the README.
+
+## Order of work
+
+1. `setup.sh`, then `check`, `drafter`, `host` (about 30 minutes plus the installation). **Report these to your user at once.** `check` must end with `CHECK OK`, otherwise stop and report (README, rule 3).
+2. Start `all` in `tmux`: two cards `all 1/2` and `all 2/2` (about 4.5 hours), one card `all` (about 8.5 hours). It continues after what is done.
+3. While it runs, write part 2. Writing is fine next to a measurement, but **do not test on a card or on CPU cores that a run uses**. With one card, test after `all`. With two cards, test as soon as one is finished. A third free card is ideal.
+4. Run part 2, then the repetitions: `SEED=1` and `SEED=2` in front of `share` for the three hosts.
+5. Send back what the last section lists.
+
+If time is short: 1, 2, then in part 2 A, D, C, B, E.
+
+### What to expect
+
+Nothing here has run on an H100. From an A100, only to notice that something is off: one DSpark round for 64 requests with 1K context takes 11.8 ms uncut and about 15 ms cut, with a longest piece of 0.6 ms; for 128 requests 21 and 27 ms.
+Hosts alone: ResNet-50 at 1000 requests/s has a p99 of 2.1 ms and 31 % GPU utilization, DLRM at 700/s 3.9 ms and 10 %, BERT-large at 30/s 6.0 ms and 8 %. We guess 5 to 7 ms per uncut round of 64 on an H100.
+15 ms or more means that something is wrong (clocks, power limit, another process). If sharing without yielding (`mps`) costs the host nothing, check the notes column before you believe it.
+
+## Part 2: measurements to write
+
+Ground rules:
+
+- Put new code into **new files** (`h100/gpm.py`, `h100/kernels.py`, `h100/energy.py`, `h100/plots.py`) and add steps to `h100/first.sh`. Where an existing file needs a hook, it is a switch that is off by default, and without it everything runs exactly as before.
+  The README's rule stays: do not change the drafter, the flag, `shim/`, the load generators or existing timing code.
+- Work on a git branch, small commits, English comments.
+- Check every new number against something independent before you trust it: `nvidia-smi`, a kernel of known length, power at idle. Say in the report how you checked.
+- Never invent a value. If a counter is not available, leave it empty and write down why.
+- Random weights are fine: time and power do not depend on which token comes out. But they do depend on values that are zero, inf or nan, so make sure that buffers stay finite when something is repeated many times.
+
+### A. GPU counters (`h100/gpm.py`)
+
+A small sampler on NVML's GPM counters (package `nvidia-ml-py`, module `pynvml`; Hopper and newer): `nvmlGpmSampleAlloc`, `nvmlGpmSampleGet`, `nvmlGpmMetricsGet`.
+Metric ids: graphics utilization 1, SM activity 2, SM occupancy (warps in flight against the maximum) 3, tensor-core activity 5, DRAM bandwidth 10. Energy from `nvmlDeviceGetTotalEnergyConsumption`.
+
+- As a class for the tools below, and as a command that samples a card every 100 ms into a CSV until it is stopped. Find the card by UUID, because `CUDA_VISIBLE_DEVICES` renumbers.
+- Start it next to every run through a switch in `run_colocate.sh` (off by default, for example `KIT_GPM=1`), beside the existing `nvidia-smi` sampler. Averages count only the measured window, after the warm-up.
+- **Wanted: the load before and after.** For every host and load: SM activity, SM occupancy, memory-bandwidth use and power of the host alone, of host + drafter, and of the drafter alone.
+  The runs of `all` that are already done have only `gpu.csv` (utilization and power). Add the counters with a short extra run per host, the full setting only; do not repeat everything.
+- If another monitor holds the counters or they are refused, say so; do not stop somebody else's monitor.
+
+### B. Kernels and cutting (`h100/kernels.py`, each model alone on the card)
+
+A piece of work that was submitted cannot be interrupted, so the drafter cuts its round into pieces, one CUDA graph each. Read in `draftsrv2.py`: `SegDrafter`, `plist`, `micro`, `_layer_piece`, `_dspark_piece`, `build()`, and the code behind `--piece-profile`. Build the drafter directly, without the server.
+
+1. **Operators.** Split the round by operator without cutting inside an operator. For every kind of piece (attention, the projections, the two halves of the MLP, vocabulary projection, the serial head steps ...): how many per round, time, share of the round, and SM activity,
+   SM occupancy, DRAM use and power while this piece alone is repeated back to back for about 1.5 s. Also the individual kernels of a round from `torch.profiler` (short name, count, mean, longest, total). 64 and 128 requests.
+   *Figure: one bar per operator, SM occupancy inside SM activity, and below it the memory bandwidth. The same for the hosts.*
+2. **How finely to cut.** For the settings `rows per attention group : MLP chunks : vocabulary chunks` = none:1:1, 32:2:8, 16:4:16, 8:8:32, and from 16:4:16 one at a time with rows none / 32 / 8, MLP 1 / 2 / 8, vocabulary 1 / 4 / 8 / 32:
+   number of pieces, the longest piece, the time of the whole round with all pieces submitted back to back, and its overhead against the uncut round. *Figure: longest piece against extra GPU time.* The effect on a host is measured by `ablate`.
+3. **Batch size.** The uncut round for 1, 2, 4 ... 256 requests: time, SM activity, DRAM use, power. *Figure: four small panels against the batch size.*
+4. **Hosts.** The TensorRT engines (through `hosttrt.py`, as `hostsvc.py --opt trt` builds them) at batch sizes 1, 8, 32 (BERT 1, 4, 8): the same counters.
+
+How to measure a loop: keep the GPU busy with only this piece, about 10 ms of work per chunk, at most 3 chunks in flight, warm up 0.3 s, take both counter samples while work is queued. Take times from CUDA events.
+For very short pieces the GPU idles between launches; report the time of the single piece and the time per repetition in the loop, and mark rows where they differ by more than 15 %.
+
+### C. Load over time (`timeline`)
+
+*Figure: two stacked panels over about 100 ms, compute (SM) activity in % and memory bandwidth in % as fine step lines, with a dashed line at the average; once for the host alone and once for host + drafter, same axes.*
+
+The GPM counters are too slow for this. Use the GPU metrics sampling of Nsight Systems at 10 kHz or more (`nsys profile --gpu-metrics-devices=... --gpu-metrics-frequency=...`; it samples the whole card, so it sees both processes under MPS), export to SQLite, and extract the window.
+Check the option and metric names of the installed version. The sampling needs root or a driver setting on many machines. **If it is refused, ask your user; do not change driver settings or use sudo on your own.** If it stays impossible, tell us and leave the figure out.
+
+- Separate short runs (about 20 s, a capture of 2 s in the middle), never inside the main runs. Compare the host's p99 with a run without capture, and report the difference.
+- Hosts: ResNet-50 and BERT. Points: host alone; host + drafter with 1 batch per deadline and with the most that fits (from `share`). 64 requests, 22 ms.
+- Keep a reduced file (about 300 ms around the middle, averages over the whole capture), not the raw trace.
+
+### D. Energy per token (`energy`)
+
+*Figure: energy per token relative to no speculative decoding, for batch sizes 16, 32 and 64, three bars each: no speculative decoding, dedicated (the drafter has its own card), harvested (the drafter runs on the host's card).*
+
+- `b` requests per verification, deadline `D` (default 11 ms for 16, 15 ms for 32, 22 ms for 64; estimates, make them parameters), one batch of drafts per `D`.
+- **Target.** Write a stand-in with the shape of Qwen3-8B (36 layers, hidden 4096, 32 heads, 8 key/value heads, MLP 12288, vocabulary 151936; the layer classes are in `draftsrv.py`), random weights, 1K context in the cache. Measure time and mean power of one `decode` step (1 new token per request) and one `verify` step
+  (8 new tokens per request, logits for all), as a CUDA graph repeated back to back, and the idle power of the card. Take the numbers from a file, so that measurements of a real engine can replace it.
+  Report the `verify` times also for 128 requests and compare them with `D`: if they are far apart, tell us.
+- **Drafter and host.** Mean power over the measured window of three runs with the same host requests (same seed): host alone, host + drafter (full setting), drafter alone on the card. ResNet-50 first, then the others. Make sure that batches of 16 and 32 really run at that size (`GUEST_MAXB`, `maxb`, the bucket list).
+- Energy per period `D` and target:
+  - target with drafts: `P_verify * T_verify + P_idle * max(0, D - T_verify)`
+  - dedicated adds `P_drafter_alone * D`, the whole card
+  - harvested adds `(P_host_and_drafter - P_host_alone) * D`, because the host's card is on anyway
+- Per token: divide by `b * (1 + (TAU - 1) * share of draft tokens on time)`. `TAU`, the tokens committed per request and verification, cannot be measured with random weights; it is a parameter, default 3.5, and an **assumption** that the output must name.
+  No speculative decoding: `P_decode * T_decode / b`.
+- Print all parts in watts and joules, not only the ratios. The harvested part is a difference of two similar numbers: give its spread over three seeds, and say so if it is smaller than that spread.
+- Also show the dedicated card shared by as many targets as it can serve, since a fair reader will ask. Report whatever comes out, also if harvesting does not win.
+
+### E. Figures (`h100/plots.py`)
+
+matplotlib, reads only `results/`, writes PDF and PNG: the five figures above and the average load before and after per host (part A). Small, serif, the same colours for the same thing everywhere. Say on the figure what is an assumption or a stand-in. Look at the PNGs yourself.
+Make every figure for which there is data, and list the missing ones with the reason. Keep the numbers behind each figure as JSON or CSV, because we will redraw them.
+
+## Not now
+
+Other sharing systems (XSched, LithOS, Berth), bursts over two cards, a real target in the loop, and the EAGLE-3 steps. Ask before you start any of them.
+
+## What to send back
+
+README rule 8, plus: a patch of your branch (`git format-patch main --stdout > part2.patch`), the figures with the data behind them, how you checked the new numbers, and what you could not measure and why.
+Give everything to your user. Do not push it here and do not upload it anywhere: this repository is public, the results are not.

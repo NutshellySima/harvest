@@ -61,11 +61,13 @@ Optional, not part of `all`: EAGLE-3 next to a host (`share <host> eagle3`, `alo
 
 ### If you are an AI agent running this for somebody
 
+**Start with [TASK.md](TASK.md)**: what is wanted, in which order, and the measurements that you should write yourself. These rules apply to all of it.
+
 1. Check that the card is free (`nvidia-smi`) and stays yours for about 9 hours (two cards: about 5 hours). Two cards must not be shared with anybody either, and they need 12 idle physical cores together. If other people use the machine, ask your user first.
 2. Run `setup.sh`, then `all` in `tmux` as above. Look at the logs now and then. Report the output of `check` and `drafter` to your user as soon as they are done. Run nothing else on the card or on the CPU cores it printed (`CPUS=`).
 3. **If `check` fails, do not work around it.** The drafter yields by reading a flag that a library preloaded into the host raises when it sees the host's CUDA calls.
    With another CUDA or TensorRT version it may see nothing; then the drafter silently never yields and every later number is wrong. Send back the output and `results/h1-check/`.
-4. You may fix environment problems (a missing package, a path); write down every change. **Do not change** the drafter, the flag, the library in `shim/`, the load generators,
+4. You may fix environment problems (a missing package, a path); write down every change. **Do not change** (TASK.md asks for new files, not for changes here) the drafter, the flag, the library in `shim/`, the load generators,
    or how a time is measured: mistakes there fail silently. After about an hour on one problem, report the exact error and go on with a step that does not depend on it.
    A server that crashes at start is reported only after 15 minutes of waiting. If a step seems stuck, read the newest `results/*/*/host.server.log` and `guest.server.log`.
 5. Do not delete, rename or edit results. Report failed and bad results exactly like good ones.
