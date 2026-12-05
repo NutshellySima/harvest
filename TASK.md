@@ -18,13 +18,14 @@ what does it do to the load of the GPU, and how much energy does it save?
 **First priority: part 2 B, kernels and cutting** (how long each operator is and how much of the SMs and the memory bandwidth it uses; how finely a round can be cut and what that costs; time and power for 1 to 256 requests). It goes before the main runs.
 
 1. `setup.sh`, then `check`, `drafter`, `host` (about 30 minutes plus the installation). They need no attention, so start writing B meanwhile. `check` must end with `CHECK OK`, otherwise report it (README, rule 3); B does not depend on it, go on with B.
-2. **Write and run B** (with the counter class from A, which it needs), in the order B1, B4, B3, B2. It gets a card before anything else does. **Report its tables and figures to your user as soon as they exist**, together with the output of step 1. Do not wait for the rest.
-3. Start `all` in `tmux`. One card: after B, about 3.5 hours. Two cards: give one card to B and start `all 1/2` on the other at once, then `all 2/2` on the first when B is done (about 2 hours each). It skips what is done.
-4. While it runs, write the rest of part 2: the sampler of A, then D, C, E. Writing is fine next to a measurement, but **do not test on a card or on CPU cores that a run uses**.
-5. Run these, then the repetitions: `SEED=1` and `SEED=2` in front of `main` for the three hosts.
-6. Send back what the last section lists.
+2. **Write and run B** (with the counter class from A, which it needs), in the order B1, B4, B3, B2, B5. It gets a card before anything else does. **Report its tables and figures to your user as soon as they exist**, together with the output of step 1. Do not wait for the rest.
+3. **Adapt the cutting to this card (B5), before any main result.** The default was tuned on an A100.
+4. Then the main results with the cutting you chose: `CUT_D="<your choice>" TAG=h2 bash h100/first.sh all` in `tmux`. One card about 3.5 hours; two cards `all 1/2` and `all 2/2`, about 2 hours, with the same `CUT_D` and `TAG`. It skips what is done.
+5. While it runs, write the rest of part 2: the sampler of A, then D, C, E. Writing is fine next to a measurement, but **do not test on a card or on CPU cores that a run uses**.
+6. Run these, also with your `CUT_D`, then the repetitions: `SEED=1` and `SEED=2` in front of `main` for the three hosts.
+7. Send back what the last section lists.
 
-If time is short: B, then 1 and 3, then A, D, C. Make the figures of B together with B.
+If time is short: B, then 4, then A, D, C. Make the figures of B together with B.
 
 ### What to expect
 
@@ -37,7 +38,7 @@ Hosts alone: ResNet-50 at 1000 requests/s has a p99 of 2.1 ms and 31 % GPU utili
 Ground rules:
 
 - Put new code into **new files** (`h100/gpm.py`, `h100/kernels.py`, `h100/energy.py`, `h100/plots.py`) and add steps to `h100/first.sh`. Where an existing file needs a hook, it is a switch that is off by default, and without it everything runs exactly as before.
-  The README's rule stays: do not change the drafter, the flag, `shim/`, the load generators or existing timing code.
+  The README's rule stays, except for new cuts (B5): do not change the drafter, the flag, `shim/`, the load generators or existing timing code.
 - Work on a git branch, small commits, English comments.
 - Check every new number against something independent before you trust it: `nvidia-smi`, a kernel of known length, power at idle. Say in the report how you checked.
 - Never invent a value. If a counter is not available, leave it empty and write down why.
@@ -66,6 +67,13 @@ A piece of work that was submitted cannot be interrupted, so the drafter cuts it
    number of pieces, the longest piece, the time of the whole round with all pieces submitted back to back, and its overhead against the uncut round. *Figure: longest piece against extra GPU time.* Drafter alone only, not next to a host.
 3. **Batch size.** The uncut round for 1, 2, 4 ... 256 requests: time, SM activity, DRAM use, power. *Figure: four small panels against the batch size.*
 4. **Hosts.** The TensorRT engines (through `hosttrt.py`, as `hostsvc.py --opt trt` builds them) at batch sizes 1, 8, 32 (BERT 1, 4, 8): the same counters.
+
+5. **Adapt the cutting to the H100.** The cutting exists (`--seg fine` in `draftsrv2.py`, in `first.sh` as `CUT_D="arows=<rows per attention group>+mlp=<MLP chunks>+voc=<vocabulary chunks>+sync=tick+gq=1"`, and `+injs=1` cuts the step that takes in the accepted tokens). An H100 is faster, so every piece is shorter
+   and the fixed cost of submitting a piece weighs more: the best setting is probably coarser than 16:4:16, which makes a DSpark round 23 to 31 % longer on an A100. Use B1 and B2 as the guide:
+   - Kernels that are short anyway need no cut. Among the settings on the frontier of B2 (longest piece against extra time) take 3 to 5 candidates, 16:4:16 among them, and run each next to ResNet-50, the host with the shortest requests: `CUT_D="..." TAG=cut1 SETS="64 22 5" bash h100/first.sh main resnet50`, `TAG=cut2` and so on.
+   - **Rule for the choice, fixed now:** the most batches that fit with the host at no more than 1.20x; at a tie the smaller host ratio, then the shorter round. Use that one setting for all hosts and all later runs.
+   - If the longest piece is one that these parameters do not cut, or a kernel can be cut in a better way on this card, **you may add a new cut** to `draftsrv2.py`: behind a new option that is off by default, with a check that the drafted tokens and the hidden states are the same as without it
+     (`tests/test_fine_inj.py` shows how). Report the frontier before and after.
 
 How to measure a loop: keep the GPU busy with only this piece, about 10 ms of work per chunk, at most 3 chunks in flight, warm up 0.3 s, take both counter samples while work is queued. Take times from CUDA events.
 For very short pieces the GPU idles between launches; report the time of the single piece and the time per repetition in the loop, and mark rows where they differ by more than 15 %.

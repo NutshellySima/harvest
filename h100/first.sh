@@ -37,7 +37,7 @@ hostcfg() { case $1 in
   dlrm)     HA="--opt trt --max-batch 32 --batch-delay-ms 3 --delay-from arrival"; R=700 ;;
   bert)     HA="--opt trt --max-batch 8 --batch-delay-ms 1 --delay-from arrival"; R=30 ;;
   *) echo "unknown host $1"; exit 2 ;; esac; }
-CUT_D="arows=16+mlp=4+voc=16+sync=tick+gq=1"
+CUT_D=${CUT_D:-arows=16+mlp=4+voc=16+sync=tick+gq=1}      # how DSpark is cut; the default was tuned on an A100
 drafter() { case $1 in      # final settings of each drafter: SETS0, GA = server options, GF = options of the uncut server, FULL = full setting. $2 = requests per batch
   dspark) SETS0="64 22 5;64 27 5;128 41 5"; GF="--attn-grouped"; MB=$2; FULL="$CUT_D+shim=drive" ;;
   eagle3) SETS0="64 22 5;64 27 6;128 41 7"; GF="--lean-extend"; MB=128; FULL="arows=16+voc=2+sync=tick+plan=1+shim=drive" ;;

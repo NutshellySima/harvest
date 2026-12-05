@@ -71,7 +71,7 @@ Optional, not part of `all`: EAGLE-3 next to a host (`share <host> eagle3`, `alo
 2. Run `setup.sh`, then `all` in `tmux` as above. Look at the logs now and then. Report the output of `check` and `drafter` to your user as soon as they are done. Run nothing else on the card or on the CPU cores it printed (`CPUS=`).
 3. **If `check` fails, do not work around it.** The drafter yields by reading a flag that a library preloaded into the host raises when it sees the host's CUDA calls.
    With another CUDA or TensorRT version it may see nothing; then the drafter silently never yields and every later number is wrong. Send back the output and `results/h1-check/`.
-4. You may fix environment problems (a missing package, a path); write down every change. **Do not change** (TASK.md asks for new files, not for changes here) the drafter, the flag, the library in `shim/`, the load generators,
+4. You may fix environment problems (a missing package, a path); write down every change. **Do not change** (TASK.md asks for new files, and allows new ways of cutting as options that are off by default) the drafter, the flag, the library in `shim/`, the load generators,
    or how a time is measured: mistakes there fail silently. After about an hour on one problem, report the exact error and go on with a step that does not depend on it.
    A server that crashes at start is reported only after 15 minutes of waiting. If a step seems stuck, read the newest `results/*/*/host.server.log` and `guest.server.log`.
 5. Do not delete, rename or edit results. Report failed and bad results exactly like good ones.
@@ -100,6 +100,7 @@ The deadlines are parameters. A batch of 64 is one half of 128 running requests:
 | `RATEX` | 2 | multiplier of the host's request rate in `main` and `share` |
 | `CTX` | 1024 | tokens of context per draft request in `main`, `share` and `alone` |
 | `SETS` | `64 22 5;64 27 5;128 41 5` | `<requests per batch> <deadline ms> <most batches per deadline>` (EAGLE-3: `64 22 5;64 27 6;128 41 7`) |
+| `CUT_D` | `arows=16+mlp=4+voc=16+sync=tick+gq=1` | how DSpark is cut. Tuned on an A100 |
 | `CPUS` | chosen by `h100/pick_cpus.py` | `<6 cores>,<their 6 hyperthread siblings>` |
 
 Do not export `CTX`, `RATEX`, `SETS`, `DUR` or `SEED` while running `all`: they would apply to every step.
