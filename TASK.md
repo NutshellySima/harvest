@@ -4,7 +4,9 @@ You have the H100s and can test everything on the spot. The person who gave you 
 Read README.md first: commands, settings, the rules for agents, how the sharing works. This file says what is wanted, in which order, and specifies the measurements that **do not exist yet and that you should write** (part 2).
 
 **The question.** A drafter (DSpark, 7 tokens per round) shares an H100 with another model's server, the host (ResNet-50, DLRM, BERT-large). A batch of drafts has a deadline. How many batches per deadline can one card take without slowing the host,
-how much better is our way of sharing than the simple ones, which design choice matters, what does it do to the load of the GPU, and how much energy does it save?
+what does it do to the load of the GPU, and how much energy does it save?
+
+**No comparisons and no ablations for now.** Use the full setting only. Do not run `share`, `caps`, `ablate`, `spare` or `window`; `all` does not contain them.
 
 **Fixed, do not change because of a result:** the host's p99 is at most 1.20x the same host alone (1.10x is shown next to it); at least 97 % of the draft tokens are back before the deadline; DSpark with k = 7, about 1K context, 64 requests per batch
 (128 as a second size); deadlines 22 and 27 ms for 64, 41 ms for 128. The deadlines are estimates and may be replaced later, see `SETS` in the README.
@@ -12,9 +14,9 @@ how much better is our way of sharing than the simple ones, which design choice 
 ## Order of work
 
 1. `setup.sh`, then `check`, `drafter`, `host` (about 30 minutes plus the installation). **Report these to your user at once.** `check` must end with `CHECK OK`, otherwise stop and report (README, rule 3).
-2. Start `all` in `tmux`: two cards `all 1/2` and `all 2/2` (about 4.5 hours), one card `all` (about 8.5 hours). It continues after what is done.
+2. Start `all` in `tmux`: two cards `all 1/2` and `all 2/2` (about 2 hours), one card `all` (about 3.5 hours). It continues after what is done.
 3. While it runs, write part 2. Writing is fine next to a measurement, but **do not test on a card or on CPU cores that a run uses**. With one card, test after `all`. With two cards, test as soon as one is finished. A third free card is ideal.
-4. Run part 2, then the repetitions: `SEED=1` and `SEED=2` in front of `share` for the three hosts.
+4. Run part 2, then the repetitions: `SEED=1` and `SEED=2` in front of `main` for the three hosts.
 5. Send back what the last section lists.
 
 If time is short: 1, 2, then in part 2 A, D, C, B, E.
@@ -23,7 +25,7 @@ If time is short: 1, 2, then in part 2 A, D, C, B, E.
 
 Nothing here has run on an H100. From an A100, only to notice that something is off: one DSpark round for 64 requests with 1K context takes 11.8 ms uncut and about 15 ms cut, with a longest piece of 0.6 ms; for 128 requests 21 and 27 ms.
 Hosts alone: ResNet-50 at 1000 requests/s has a p99 of 2.1 ms and 31 % GPU utilization, DLRM at 700/s 3.9 ms and 10 %, BERT-large at 30/s 6.0 ms and 8 %. We guess 5 to 7 ms per uncut round of 64 on an H100.
-15 ms or more means that something is wrong (clocks, power limit, another process). If sharing without yielding (`mps`) costs the host nothing, check the notes column before you believe it.
+15 ms or more means that something is wrong (clocks, power limit, another process).
 
 ## Part 2: measurements to write
 
@@ -55,7 +57,7 @@ A piece of work that was submitted cannot be interrupted, so the drafter cuts it
    SM occupancy, DRAM use and power while this piece alone is repeated back to back for about 1.5 s. Also the individual kernels of a round from `torch.profiler` (short name, count, mean, longest, total). 64 and 128 requests.
    *Figure: one bar per operator, SM occupancy inside SM activity, and below it the memory bandwidth. The same for the hosts.*
 2. **How finely to cut.** For the settings `rows per attention group : MLP chunks : vocabulary chunks` = none:1:1, 32:2:8, 16:4:16, 8:8:32, and from 16:4:16 one at a time with rows none / 32 / 8, MLP 1 / 2 / 8, vocabulary 1 / 4 / 8 / 32:
-   number of pieces, the longest piece, the time of the whole round with all pieces submitted back to back, and its overhead against the uncut round. *Figure: longest piece against extra GPU time.* The effect on a host is measured by `ablate`.
+   number of pieces, the longest piece, the time of the whole round with all pieces submitted back to back, and its overhead against the uncut round. *Figure: longest piece against extra GPU time.* Drafter alone only, not next to a host.
 3. **Batch size.** The uncut round for 1, 2, 4 ... 256 requests: time, SM activity, DRAM use, power. *Figure: four small panels against the batch size.*
 4. **Hosts.** The TensorRT engines (through `hosttrt.py`, as `hostsvc.py --opt trt` builds them) at batch sizes 1, 8, 32 (BERT 1, 4, 8): the same counters.
 
@@ -70,7 +72,7 @@ The GPM counters are too slow for this. Use the GPU metrics sampling of Nsight S
 Check the option and metric names of the installed version. The sampling needs root or a driver setting on many machines. **If it is refused, ask your user; do not change driver settings or use sudo on your own.** If it stays impossible, tell us and leave the figure out.
 
 - Separate short runs (about 20 s, a capture of 2 s in the middle), never inside the main runs. Compare the host's p99 with a run without capture, and report the difference.
-- Hosts: ResNet-50 and BERT. Points: host alone; host + drafter with 1 batch per deadline and with the most that fits (from `share`). 64 requests, 22 ms.
+- Hosts: ResNet-50 and BERT. Points: host alone; host + drafter with 1 batch per deadline and with the most that fits (from `main`). 64 requests, 22 ms.
 - Keep a reduced file (about 300 ms around the middle, averages over the whole capture), not the raw trace.
 
 ### D. Energy per token (`energy`)
@@ -98,7 +100,7 @@ Make every figure for which there is data, and list the missing ones with the re
 
 ## Not now
 
-Other sharing systems (XSched, LithOS, Berth), bursts over two cards, a real target in the loop, and the EAGLE-3 steps. Ask before you start any of them.
+Comparisons with other ways of sharing (the steps `share` and `caps`, and XSched, LithOS, Berth), ablations (`ablate`, `spare`, `window`), bursts over two cards, a real target in the loop, and the EAGLE-3 steps. Ask before you start any of them.
 
 ## What to send back
 

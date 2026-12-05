@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # First round on an H100. Every phase writes new directories under results/<TAG>-*; nothing outside this directory is written except the
 # private MPS directory /tmp/mps-$USER-gpu$GPU and one small file in /dev/shm (both per GPU).
-#   bash h100/first.sh all              everything below for DSpark, most valuable first (~8.5 h). Run it again to continue after an interruption
-#   bash h100/first.sh all 1/2 | all 2/2    the same split over two cards, one command per card with a different GPU=<n> (~4.5 h)
+#   bash h100/first.sh all              the main results for DSpark: check, drafter, host, main x 3 hosts, alone, load (~3.5 h). Run it again to continue after an interruption
+#   bash h100/first.sh all 1/2 | all 2/2    the same split over two cards, one command per card with a different GPU=<n> (~2 h)
 #   bash h100/first.sh check            one short shared run: is the whole pipeline alive, does the host's flag work? (~5 min, run it first)
 #   bash h100/first.sh drafter          drafters alone: round time and longest piece, 1K and 2K context, uncut and final cut   (~10 min)
 #   bash h100/first.sh host             hosts alone at 1x and 2x the A100 request rates                                        (~15 min)
+#   bash h100/first.sh main <host>      the drafter next to resnet50 | dlrm | bert in the full setting only: 64 requests / 22 ms, 64 / 27 and 128 / 41 (~25 min each)
 #   bash h100/first.sh share <host> [dspark|eagle3]   the drafter next to resnet50 | dlrm | bert: 64 requests / 22 ms, 64 / 27 and 128 / 41, three
 #                                       ways of sharing (~70 min each). Default dspark; eagle3 is optional and not part of "all"
 #   bash h100/first.sh alone [dspark|eagle3]          the same drafter load on an otherwise empty card: its capacity without a host (~30 min)
@@ -89,6 +90,7 @@ share)
       GUEST_ARGS="$GA" GUEST_LOADS="$L" RUN=$TAG-share-$h-$dr-b$b-d$dl-c$CTX-x$RATEX${WIN:+-w$WIN}${WAYS:+-$WAYS}${SEED:+-s$SEED} \
       bash run_colocate.sh solo-host "${m[@]}" || rc=1
   done; exit $rc ;;
+main) WAYS=full exec bash h100/first.sh share "${2:?host}" "${3:-dspark}" ;;
 ablate) WAYS=ablate SETS=${SETS:-64 22 5} exec bash h100/first.sh share "${2:?host}" dspark ;;
 spare)
   # M = compute units for the host; multiples of 8, which every split on H100 accepts. Needs driver >= 580 (CUDA 13 build); skipped otherwise.
@@ -116,7 +118,7 @@ a100)
   case ${2:-dspark} in dspark) S="64 50 6" ;; *) S="128 50 8" ;; esac
   CTX=2048 RATEX=1 SETS=$S exec bash h100/first.sh share resnet50 "${2:-dspark}" ;;
 all)
-  one=(check drafter host "share resnet50" caps alone "ablate resnet50" "spare resnet50" window); two=("share dlrm" "share bert" "ablate bert" "spare dlrm" "spare bert" load)
+  one=(check drafter host "main resnet50" alone); two=("main dlrm" "main bert" load)      # not here: share, caps, ablate, spare, window
   case ${2:-} in "") steps=("${one[@]}" "${two[@]}") ;; 1/2) steps=("${one[@]}") ;; 2/2) steps=("${two[@]}") ;; *) echo "all [1/2 | 2/2]"; exit 2 ;; esac
   O=results/$TAG-steps; mkdir -p "$O"; bad=
   if [ "${2:-}" = 2/2 ]; then echo "waiting for the check on the other card"
@@ -138,5 +140,5 @@ all)
   [ -z "$bad" ] && echo "### ALL STEPS DONE" || { echo "### FAILED:$bad. Run the same command again to repeat only these."; exit 1; } ;;
 pack)
   find results/"$TAG"-* -type f \( ! -name '*.jsonl.gz' -o -path '*/solo-host/*' \) | tar czf h100-results.tgz -T - && ls -lh h100-results.tgz ;;
-*) sed -n 2,22p "$0"; exit 2 ;;
+*) sed -n 2,23p "$0"; exit 2 ;;
 esac
